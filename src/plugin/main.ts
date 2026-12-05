@@ -68,7 +68,9 @@ figma.ui.onmessage = async (raw: PluginRequest) => {
           });
           break;
         }
-        const result = await renderVersionToFigma(raw.project, version, raw.mode);
+        const result = await renderVersionToFigma(raw.project, version, raw.mode, {
+          showGrid: raw.showGrid === true,
+        });
         respond({
           type: 'RENDER_BOOK_RESULT',
           requestId: raw.requestId,

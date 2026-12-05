@@ -1,13 +1,15 @@
+import { buildGridGeometry } from '@core/grid';
 import type { BookProject, PageLayout } from '@core/schema';
 
 interface PagePreviewProps {
   project: BookProject;
   page: PageLayout;
   className?: string;
+  showGrid?: boolean;
 }
 
 /** Быстрое SVG-превью по LayoutBlock (не замена Figma exportAsync). */
-export function PagePreview({ project, page, className }: PagePreviewProps) {
+export function PagePreview({ project, page, className, showGrid = false }: PagePreviewProps) {
   const { width, height } = project.design.page;
   const paper = project.design.colors.paper;
   const ink = project.design.colors.text;
@@ -21,6 +23,7 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
       aria-label={`Превью полосы ${page.pageIndex + 1}`}
     >
       <rect x={0} y={0} width={width} height={height} fill={paper} />
+      {showGrid ? <GridOverlay project={project} page={page} /> : null}
       {page.blocks.map((block) => {
         const content = project.chapters
           .flatMap((c) => c.blocks)
@@ -101,4 +104,66 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
       })}
     </svg>
   );
+}
+
+function GridOverlay({ project, page }: { project: BookProject; page: PageLayout }) {
+  const spec =
+    project.design.gridCandidates.find((g) => g.id === page.gridId) ??
+    project.design.gridCandidates[0];
+  if (!spec) return null;
+  try {
+    const geo = buildGridGeometry(project.design, spec, page.side);
+    const stroke = project.design.colors.accent || '#c45c4a';
+    return (
+      <g opacity={0.35} pointerEvents="none">
+        <rect
+          x={geo.contentBox.x}
+          y={geo.contentBox.y}
+          width={geo.contentBox.w}
+          height={geo.contentBox.h}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={0.6}
+        />
+        {geo.cells.flatMap((row, ri) =>
+          row.map((cell, ci) => (
+            <rect
+              key={`g-${ri}-${ci}`}
+              x={cell.x}
+              y={cell.y}
+              width={cell.w}
+              height={cell.h}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={0.35}
+            />
+          )),
+        )}
+        {project.design.baseline.step > 0
+          ? Array.from({
+              length: Math.floor(geo.contentBox.h / project.design.baseline.step),
+            }).map((_, i) => {
+              const y =
+                geo.contentBox.y +
+                project.design.baseline.offset +
+                (i + 1) * project.design.baseline.step;
+              return (
+                <line
+                  key={`bl-${i}`}
+                  x1={geo.contentBox.x}
+                  y1={y}
+                  x2={geo.contentBox.x + geo.contentBox.w}
+                  y2={y}
+                  stroke={stroke}
+                  strokeWidth={0.2}
+                  opacity={0.5}
+                />
+              );
+            })
+          : null}
+      </g>
+    );
+  } catch {
+    return null;
+  }
 }

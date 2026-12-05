@@ -36,6 +36,8 @@ export type PluginRequest =
       project: BookProject;
       versionId: string;
       mode: 'preview-temp' | 'export';
+      /** Навесить layoutGrids (колонки/ряды/baseline) на фреймы полос. */
+      showGrid?: boolean;
     }
   | {
       type: 'EXPORT_PREVIEW';
