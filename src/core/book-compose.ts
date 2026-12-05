@@ -15,7 +15,7 @@ import { buildGridGeometry, contentBoxForPage, type GridGeometry } from './grid'
 import { createRng, shuffleInPlace } from './rng';
 import { geometrySignature, layoutDistance, scorePageLayout } from './scoring';
 import type { TextMeasurer } from './typography';
-import { breakRulesFromComposition, fitTextRangeWithBreakRules } from './pagination';
+import { breakRulesFromComposition } from './pagination';
 import {
   groupChapterSections,
   planBook,
@@ -25,6 +25,18 @@ import {
 import { assignFacingSides, pairPagesIntoSpreads } from './spreads';
 import { buildPosterSpread } from './poster-layout';
 import { validatePageLayout } from './validation';
+import {
+  selectTemplates,
+  type CompositionTemplate,
+} from './composition-templates';
+import {
+  placeEditorialOnTemplate,
+  rowEndAtY,
+  rowIndexAtY,
+  type BodyCursor,
+} from './module-placement';
+import { resolveModularGrid } from './modular-grid';
+import { getBlueprint } from '../presets/modular-grids';
 
 export interface ComposeBookOptions {
   seed: number;
@@ -40,29 +52,11 @@ export interface ComposeBookResult {
   warnings: string[];
 }
 
-interface Pattern {
-  id: string;
-  imageSide: 'right' | 'left' | 'top' | 'none';
-}
-
-const PATTERNS: Pattern[] = [
-  { id: 'photo-right', imageSide: 'right' },
-  { id: 'photo-left', imageSide: 'left' },
-  { id: 'photo-top', imageSide: 'top' },
-  { id: 'text-led', imageSide: 'none' },
-];
-
-const SECTION_GAP = 16;
-
-interface BodyCursor {
-  block: ContentBlock;
-  offset: number;
-}
-
 /**
  * Многостраничная вёрстка: пагинация секций, развороты, плакаты,
  * колонтитулы и folio по главам. Не теряет обязательный контент —
  * при нехватке места открывает следующую полосу (до maxPages).
+ * Композиция — через модульные шаблоны + скоринг.
  */
 export async function composeBookVariants(
   design: DesignSystem,
@@ -90,26 +84,26 @@ export async function composeBookVariants(
     return { versions: [], warnings: ['Нет подходящих сеток'] };
   }
 
-  const patternOrder = shuffleInPlace([...PATTERNS], rng);
   const gridOrder = shuffleInPlace([...grids], rng);
   const scored: Array<{ version: LayoutVersion; score: ScoreBreakdown }> = [];
+  const seenBookSigs = new Set<string>();
 
-  for (let v = 0; v < Math.max(variantCount * 3, 6); v++) {
+  for (let v = 0; v < Math.max(variantCount * 4, 8); v++) {
     if (scored.length >= variantCount * 2) break;
     const grid = gridOrder[v % gridOrder.length];
-    const pattern = patternOrder[v % patternOrder.length];
     const preferPoster = options.preferPoster ?? v % 2 === 0;
+    const templateBias = v;
 
     const built = await composeOneBook({
       design,
       chapters,
       assets,
       gridId: grid.id,
-      pattern,
       measurer: options.measurer,
       preferPoster,
       maxPages,
       seed: options.seed + v * 17,
+      templateBias,
     });
     if (!built.pages.length) continue;
 
@@ -120,6 +114,9 @@ export async function composeBookVariants(
           : contentBoxForPage(design, page.side);
       return validatePageLayout(page, box, {
         allowOverlap: page.pageType === 'poster',
+        design,
+        contentBlocks: chapters.flatMap((c) => c.blocks),
+        requireModuleSnap: page.pageType === 'poster' ? false : 'warning',
       }).issues;
     });
     if (reportIssues.some((i) => i.severity === 'error')) continue;
@@ -130,11 +127,15 @@ export async function composeBookVariants(
       continue;
     }
 
+    const bookSig = built.pages.map((p) => geometrySignature(p)).join('||');
+    if (seenBookSigs.has(bookSig)) continue;
+    seenBookSigs.add(bookSig);
+
     const score = scoreBook(built.pages, design, options.rejectedSignatures);
     const version: LayoutVersion = {
       id: createId('ver'),
       seed: options.seed + v,
-      designSystemRevision: 'swiss-editorial-v1',
+      designSystemRevision: 'swiss-editorial-v2',
       pages: built.pages,
       spreads: built.spreads,
       score,
@@ -160,25 +161,64 @@ export async function composeBookVariants(
   };
 }
 
+/** Подставляет поля/baseline, согласованные с выбранным blueprint сетки. */
+function designForGrid(design: DesignSystem, gridId: string): DesignSystem {
+  const bp = getBlueprint(gridId);
+  if (!bp) return design;
+  try {
+    const resolved = resolveModularGrid({
+      pageWidth: design.page.width,
+      pageHeight: design.page.height,
+      blueprint: bp,
+      baseline: design.baseline.step,
+    });
+    return {
+      ...design,
+      margins: resolved.margins,
+      baseline: resolved.baseline,
+    };
+  } catch {
+    return design;
+  }
+}
+
 async function composeOneBook(input: {
   design: DesignSystem;
   chapters: Chapter[];
   assets: Asset[];
   gridId: string;
-  pattern: Pattern;
   measurer: TextMeasurer;
   preferPoster: boolean;
   maxPages: number;
   seed: number;
+  templateBias: number;
 }): Promise<{ pages: PageLayout[]; spreads: ReturnType<typeof pairPagesIntoSpreads>; warnings: string[] }> {
-  const { design, chapters, assets, pattern, measurer } = input;
+  const design = designForGrid(input.design, input.gridId);
+  const { chapters, assets, measurer } = input;
   const warnings: string[] = [];
   const plan = planBook(design, chapters, {
     preferPoster: input.preferPoster,
     chapterOpensOnRight: design.page.facingPages,
   });
   const gridSpec =
-    design.gridCandidates.find((g) => g.id === input.gridId) ?? design.gridCandidates[0];
+    design.gridCandidates.find((g) => g.id === input.gridId) ??
+    (() => {
+      const bp = getBlueprint(input.gridId);
+      if (!bp) return design.gridCandidates[0];
+      try {
+        return resolveModularGrid({
+          pageWidth: design.page.width,
+          pageHeight: design.page.height,
+          blueprint: bp,
+          baseline: design.baseline.step,
+        }).spec;
+      } catch {
+        return design.gridCandidates[0];
+      }
+    })();
+  if (!gridSpec) {
+    return { pages: [], spreads: [], warnings: ['Нет сетки для вёрстки'] };
+  }
   const breakRules = breakRulesFromComposition(design.rules);
 
   const sectionMap = new Map<string, SectionBundle>();
@@ -208,7 +248,6 @@ async function composeOneBook(input: {
         const cont = await buildEditorialPage({
           design,
           gridSpec,
-          pattern,
           section: pendingSection!,
           assets,
           measurer,
@@ -221,6 +260,7 @@ async function composeOneBook(input: {
           chrome,
           bodyCursor: pendingBody,
           includeSectionHead: false,
+          templateBias: input.templateBias,
         });
         pages.push(cont.page);
         folio += 1;
@@ -326,7 +366,6 @@ async function composeOneBook(input: {
           const cont = await buildEditorialPage({
             design,
             gridSpec,
-            pattern,
             section: pendingSection!,
             assets,
             measurer,
@@ -339,6 +378,7 @@ async function composeOneBook(input: {
             chrome,
             bodyCursor: pendingBody,
             includeSectionHead: false,
+            templateBias: input.templateBias,
           });
           pages.push(cont.page);
           folio += 1;
@@ -359,11 +399,10 @@ async function composeOneBook(input: {
       let guard = 0;
       do {
         if (pages.length >= input.maxPages) break;
-        const nextImageId = imageCursor < imageQueue.length ? imageQueue[imageCursor] : undefined;
+        const remainingImages = imageQueue.slice(imageCursor);
         const pageResult = await buildEditorialPage({
           design,
           gridSpec,
-          pattern,
           section,
           assets,
           measurer,
@@ -376,7 +415,8 @@ async function composeOneBook(input: {
           chrome,
           bodyCursor,
           includeSectionHead: includeHead,
-          imageId: nextImageId,
+          imageIds: remainingImages,
+          templateBias: input.templateBias + guard,
         });
         pages.push(pageResult.page);
         folio += 1;
@@ -385,8 +425,15 @@ async function composeOneBook(input: {
         pendingSection = bodyCursor ? section : null;
         warnings.push(...pageResult.warnings);
         includeHead = false;
-        if (pageResult.placedImageId) {
-          imageCursor = imageQueue.indexOf(pageResult.placedImageId) + 1;
+        if (pageResult.placedImageIds.length) {
+          const lastId = pageResult.placedImageIds[pageResult.placedImageIds.length - 1];
+          imageCursor = imageQueue.indexOf(lastId) + 1;
+        } else if (remainingImages.length) {
+          // Шаблон не взял фото — сдвигаем очередь, чтобы не зациклиться
+          imageCursor += 1;
+          warnings.push('Фото не размещено выбранным шаблоном — пробуем следующее');
+        } else {
+          imageCursor = imageQueue.length;
         }
         guard += 1;
       } while ((bodyCursor || imageCursor < imageQueue.length) && guard < 40);
@@ -398,7 +445,6 @@ async function composeOneBook(input: {
     const cont = await buildEditorialPage({
       design,
       gridSpec,
-      pattern,
       section: pendingSection,
       assets,
       measurer,
@@ -411,6 +457,7 @@ async function composeOneBook(input: {
       chrome,
       bodyCursor: pendingBody,
       includeSectionHead: false,
+      templateBias: input.templateBias,
     });
     pages.push(cont.page);
     folio += 1;
@@ -424,17 +471,21 @@ async function composeOneBook(input: {
   }
 
   const sided = assignFacingSides(pages, design.page.facingPages, plan.chapterOpensOnRight);
-  // Пересчитать геометрию полей для left/right: блоки уже в координатах single/left/right
-  // buildEditorialPage использует side preview — пересоберём sides и имена
+  // После смены стороны сдвигаем блоки на Δ полей (inner/outer) и обновляем folio align
   const finalPages = sided.map((page, index) => {
-    const geometry = buildGridGeometry(design, gridSpec, page.side);
-    const remapped = remapBlocksToSide(page, geometry, design);
+    // Сторона, с которой полоса была собрана в buildEditorialPage
+    const builtSide: PageLayout['side'] = !design.page.facingPages
+      ? 'single'
+      : page.pageIndex % 2 === 0
+        ? 'right'
+        : 'left';
+    const fromGeo = buildGridGeometry(design, gridSpec, builtSide);
+    const toGeo = buildGridGeometry(design, gridSpec, page.side);
+    const remapped = remapBlocksToSide(page, fromGeo, toGeo);
     return {
       ...remapped,
       pageIndex: index,
-      exportName:
-        remapped.exportName ??
-        `${String(remapped.folioNumber ?? index + 1).padStart(3, '0')} — ${remapped.chapterTitle ?? 'книга'} · ${pageTypeRu(remapped.pageType)} · ${sideRu(remapped.side)}`,
+      exportName: `${String(remapped.folioNumber ?? index + 1).padStart(3, '0')} — ${remapped.chapterTitle ?? 'книга'} · ${pageTypeRu(remapped.pageType)} · ${sideRu(remapped.side)}`,
     };
   });
 
@@ -448,21 +499,35 @@ async function composeOneBook(input: {
 
 function remapBlocksToSide(
   page: PageLayout,
-  geometry: GridGeometry,
-  design: DesignSystem,
+  fromGeometry: GridGeometry,
+  toGeometry: GridGeometry,
 ): PageLayout {
   if (page.pageType === 'poster') return page;
-  // Блоки строились относительно contentBox выбранной стороны на этапе build —
-  // buildEditorialPage уже получает side. Здесь только обновим chrome folio align.
-  void geometry;
-  void design;
-  return page;
+  const dx = toGeometry.contentBox.x - fromGeometry.contentBox.x;
+  const dy = toGeometry.contentBox.y - fromGeometry.contentBox.y;
+  const box = toGeometry.contentBox;
+  const blocks = page.blocks.map((block) => {
+    let rect = {
+      ...block.rect,
+      x: block.rect.x + dx,
+      y: block.rect.y + dy,
+    };
+    if (block.styleId === 'folio') {
+      const alignRight = page.side === 'right';
+      const w = rect.w;
+      rect = {
+        ...rect,
+        x: alignRight ? box.x + box.w - w : box.x,
+      };
+    }
+    return { ...block, rect };
+  });
+  return { ...page, blocks };
 }
 
 async function buildEditorialPage(input: {
   design: DesignSystem;
   gridSpec: DesignSystem['gridCandidates'][number];
-  pattern: Pattern;
   section: SectionBundle;
   assets: Asset[];
   measurer: TextMeasurer;
@@ -475,17 +540,17 @@ async function buildEditorialPage(input: {
   chrome: ReturnType<typeof collectChrome>;
   bodyCursor: BodyCursor | null;
   includeSectionHead: boolean;
-  /** Следующее изображение секции для размещения на этой полосе. */
-  imageId?: string;
+  /** Оставшиеся изображения секции (движок возьмёт столько, сколько нужно шаблону). */
+  imageIds?: string[];
+  templateBias?: number;
 }): Promise<{
   page: PageLayout;
   remainingBody: BodyCursor | null;
   warnings: string[];
-  placedImageId?: string;
+  placedImageIds: string[];
 }> {
-  const { design, pattern, section, measurer, breakRules } = input;
+  const { design, section, measurer, breakRules } = input;
   const facing = design.page.facingPages;
-  // Предварительная сторона по индексу (как в assignFacingSides)
   const side: PageLayout['side'] = !facing
     ? 'single'
     : input.pageIndex % 2 === 0
@@ -494,7 +559,7 @@ async function buildEditorialPage(input: {
   const geometry = buildGridGeometry(design, input.gridSpec, side);
   const box = geometry.contentBox;
   const pageId = createId('page');
-  const blocks: LayoutBlock[] = [];
+  const chromeBlocks: LayoutBlock[] = [];
   const warnings: string[] = [];
   const bodyStyle = design.typeStyles.body;
   const captionStyle = design.typeStyles.caption;
@@ -503,7 +568,7 @@ async function buildEditorialPage(input: {
       page: emptyPage(pageId, input, side),
       remainingBody: input.bodyCursor,
       warnings: ['Нет стилей body/caption'],
-      placedImageId: undefined,
+      placedImageIds: [],
     };
   }
 
@@ -523,16 +588,33 @@ async function buildEditorialPage(input: {
       chapterId: input.chapterId,
       order: -2,
     };
+    // Колонтитул — верхний ряд модулей (или узкая полоса по ширине сетки)
+    const headerRowEnd = Math.min(geometry.spec.rows, rowIndexAtY(geometry, workTop, 'ceil') + 1);
+    const headerRowStart = rowIndexAtY(geometry, workTop, 'ceil');
+    const headerRect =
+      headerRowEnd > headerRowStart
+        ? {
+            x: box.x,
+            y: geometry.rows[headerRowStart]?.y ?? workTop,
+            w: box.w,
+            h: style.lineHeight * 1.2,
+          }
+        : { x: box.x, y: workTop, w: box.w, h: style.lineHeight * 1.2 };
     const placed = await placeText({
       content: { ...content, text: headerText },
       styleId: 'runningHeader',
       style,
-      rect: { x: box.x, y: workTop, w: box.w, h: style.lineHeight * 1.4 },
+      rect: headerRect,
       pageId,
       measurer,
-      blocks,
+      blocks: chromeBlocks,
     });
-    if (placed) workTop = placed.y + placed.h + 6;
+    if (placed) {
+      workTop = placed.y + placed.h + design.baseline.step * 0.25;
+      // Снап workTop к следующему ряду
+      const nextRow = rowIndexAtY(geometry, workTop, 'ceil');
+      if (geometry.rows[nextRow]) workTop = geometry.rows[nextRow].y;
+    }
   }
 
   const folioText = String(input.folioNumber);
@@ -548,7 +630,7 @@ async function buildEditorialPage(input: {
       chapterId: input.chapterId,
       order: -1,
     };
-    const w = Math.min(box.w * 0.25, 80);
+    const w = Math.min(box.w * 0.25, geometry.columns[0]?.w ?? 80);
     const placed = await placeText({
       content: folioContent,
       styleId: 'folio',
@@ -561,16 +643,31 @@ async function buildEditorialPage(input: {
       },
       pageId,
       measurer,
-      blocks,
+      blocks: chromeBlocks,
     });
-    if (placed) workBottom = placed.y - 8;
+    if (placed) {
+      workBottom = placed.y - design.baseline.step * 0.5;
+      workBottom = geometry.rows[Math.max(0, rowEndAtY(geometry, workBottom) - 1)]
+        ? geometry.rows[rowEndAtY(geometry, workBottom) - 1].y +
+          geometry.rows[rowEndAtY(geometry, workBottom) - 1].h
+        : workBottom;
+      // Нижняя граница = низ последнего полностью вмещающегося ряда
+      const endIdx = rowEndAtY(geometry, placed.y - 1);
+      if (endIdx > 0) {
+        const last = geometry.rows[endIdx - 1];
+        workBottom = last.y + last.h;
+      }
+    }
   }
 
   if (input.chrome.footnotes.length && input.includeSectionHead) {
     const style = design.typeStyles.footnote ?? captionStyle;
     const joined = input.chrome.footnotes.map((f) => f.text ?? '').filter(Boolean).join('\n');
     const first = input.chrome.footnotes[0];
-    const estH = Math.min(workBottom - workTop, style.lineHeight * Math.min(5, input.chrome.footnotes.length + 1));
+    const estH = Math.min(
+      workBottom - workTop,
+      style.lineHeight * Math.min(5, input.chrome.footnotes.length + 1),
+    );
     if (estH >= style.lineHeight && first && joined) {
       const placed = await placeText({
         content: { ...first, text: joined },
@@ -579,271 +676,147 @@ async function buildEditorialPage(input: {
         rect: { x: box.x, y: workBottom - estH, w: box.w, h: estH },
         pageId,
         measurer,
-        blocks,
+        blocks: chromeBlocks,
       });
-      if (placed) workBottom = placed.y - 8;
-    }
-  }
-
-  let cursorY = workTop;
-  let remainingBody = input.bodyCursor;
-
-  if (input.includeSectionHead) {
-    const stack: Array<{ block?: ContentBlock; styleId: string }> = [
-      { block: section.blocks.find((b) => b.role === 'kicker'), styleId: 'kicker' },
-      { block: section.blocks.find((b) => b.role === 'heading'), styleId: 'heading' },
-      { block: section.blocks.find((b) => b.role === 'subheading'), styleId: 'subheading' },
-      { block: section.blocks.find((b) => b.role === 'lead'), styleId: 'lead' },
-    ];
-    for (const { block, styleId } of stack) {
-      if (!block?.text) continue;
-      const style = design.typeStyles[styleId] ?? bodyStyle;
-      const available = workBottom - cursorY;
-      if (available < style.lineHeight * breakRules.minBlockLinesBeforeBreak) {
-        warnings.push(`Заголовок «${section.title}» перенесён — мало места`);
-        break;
-      }
-      const placed = await placeText({
-        content: block,
-        styleId,
-        style,
-        rect: { x: box.x, y: cursorY, w: box.w, h: available },
-        pageId,
-        measurer,
-        blocks,
-        sectionId: section.id,
-      });
-      if (placed) cursorY = placed.y + placed.h + 4;
-    }
-  }
-
-  let imageRect: Rect | null = null;
-  let placedImageId: string | undefined;
-  if (input.imageId) {
-    const imageBlock = section.blocks.find((b) => b.id === input.imageId && b.role === 'image');
-    if (imageBlock) {
-      const remainingH = workBottom - cursorY;
-      const sidePat = pattern.imageSide;
-      if (sidePat === 'top' && remainingH > 120) {
-        imageRect = { x: box.x, y: cursorY, w: box.w, h: Math.min(remainingH * 0.38, 220) };
-        cursorY = imageRect.y + imageRect.h + 8;
-      } else if ((sidePat === 'right' || sidePat === 'left') && remainingH > 100) {
-        const imgW = box.w * 0.48;
-        const imgH = Math.min(remainingH * 0.55, 260);
-        imageRect = {
-          x: sidePat === 'right' ? box.x + box.w - imgW : box.x,
-          y: cursorY,
-          w: imgW,
-          h: imgH,
-        };
-      } else if (remainingH > 100) {
-        const imgW = box.w * 0.45;
-        const imgH = Math.min(remainingH * 0.4, 180);
-        imageRect = { x: box.x + box.w - imgW, y: cursorY, w: imgW, h: imgH };
-      }
-
-      if (imageRect) {
-        const asset = input.assets.find(
-          (a) => a.id === imageBlock.assetId || a.id === imageBlock.id,
-        );
-        let frame = imageRect;
-        const caption = section.blocks.find(
-          (c) => c.role === 'caption' && c.linkedTo === imageBlock.id,
-        );
-        let captionRect: Rect | null = null;
-        if (caption?.text) {
-          const capH = captionStyle.lineHeight * 2;
-          if (frame.h > capH + 24) {
-            captionRect = {
-              x: frame.x,
-              y: frame.y + frame.h - capH,
-              w: frame.w,
-              h: capH,
-            };
-            frame = { ...frame, h: frame.h - capH - 6 };
-          }
+      if (placed) {
+        const endIdx = rowEndAtY(geometry, placed.y - 1);
+        if (endIdx > 0) {
+          const last = geometry.rows[endIdx - 1];
+          workBottom = last.y + last.h;
+        } else {
+          workBottom = placed.y;
         }
-        blocks.push({
-          id: createId('lb'),
-          contentId: imageBlock.id,
-          pageId,
-          rect: frame,
-          styleId: 'image',
-          imageCrop: fitImageCrop(asset, frame),
-          sectionId: section.id,
-        });
-        placedImageId = imageBlock.id;
-        if (captionRect && caption?.text) {
-          await placeText({
-            content: caption,
-            styleId: 'caption',
-            style: captionStyle,
-            rect: captionRect,
-            pageId,
-            measurer,
-            blocks,
-            sectionId: section.id,
-          });
-        }
-        imageRect = {
-          x: frame.x,
-          y: frame.y,
-          w: frame.w,
-          h: (captionRect ? captionRect.y + captionRect.h : frame.y + frame.h) - frame.y + 4,
-        };
       }
     }
   }
 
-  // Многоколоночный поток body, если колонок ≥ 2 и нет бокового фото
-  const useColumns =
-    geometry.columns.length >= 2 &&
-    (!imageRect || pattern.imageSide === 'top' || pattern.imageSide === 'none');
+  const availableImages = input.imageIds ?? [];
+  const inventory = {
+    hasHeading: section.blocks.some((b) => b.role === 'heading' && b.text?.trim()),
+    hasBody: Boolean(input.bodyCursor?.block.text?.slice(input.bodyCursor.offset).trim()),
+    imageCount: availableImages.length,
+    hasFact: section.blocks.some((b) => b.role === 'fact' && b.text?.trim()),
+    hasQuote: section.blocks.some((b) => b.role === 'quote' && b.text?.trim()),
+    includeSectionHead: input.includeSectionHead,
+  };
 
-  if (remainingBody?.block.text) {
-    const fullText = remainingBody.block.text;
-    const textFrom = remainingBody.offset;
-    const sliceAll = fullText.slice(textFrom);
-
-    if (useColumns && !imageRect) {
-      const colHeights = geometry.columns.map(() => Math.max(0, workBottom - cursorY));
-      const colBoxes = geometry.columns.map((col, i) => ({
-        x: col.x,
-        y: cursorY,
-        w: col.w,
-        h: colHeights[i],
-      }));
-      let offset = textFrom;
-      let maxBottom = cursorY;
-      for (let ci = 0; ci < colBoxes.length; ci++) {
-        const col = colBoxes[ci];
-        if (col.h < bodyStyle.lineHeight * breakRules.minBlockLinesBeforeBreak) break;
-        const remaining = fullText.slice(offset);
-        if (!remaining) break;
-        const fitted = await fitTextRangeWithBreakRules(
-          remaining,
-          col.w,
-          bodyStyle,
-          col.h,
-          measurer,
-          ci < colBoxes.length - 1
-            ? { ...breakRules, minOrphanLines: 1, minWidowLines: 1 }
-            : breakRules,
-        );
-        if (fitted.deferred || fitted.range[1] <= fitted.range[0]) break;
-        const absStart = offset + fitted.range[0];
-        const absEnd = offset + fitted.range[1];
-        const measured = await measurer([
-          {
-            id: `col${ci}`,
-            text: fullText.slice(absStart, absEnd),
-            width: col.w,
-            style: bodyStyle,
-          },
-        ]);
-        const h = Math.min(col.h, measured[0].height);
-        blocks.push({
-          id: createId('lb'),
-          contentId: remainingBody.block.id,
-          pageId,
-          rect: { x: col.x, y: col.y, w: col.w, h },
-          styleId: 'body',
-          textRange: [absStart, absEnd],
-          sectionId: section.id,
-        });
-        offset = absEnd;
-        maxBottom = Math.max(maxBottom, col.y + h);
-      }
-      cursorY = maxBottom + SECTION_GAP;
-      remainingBody =
-        offset < fullText.length ? { block: remainingBody.block, offset } : null;
-    } else {
-      let bodyRect: Rect = {
-        x: box.x,
-        y: cursorY,
-        w: box.w,
-        h: workBottom - cursorY,
-      };
-      if (imageRect) {
-        const avoided = avoidRect(bodyRect, imageRect);
-        if (avoided) bodyRect = avoided;
-      }
-      if (bodyRect.h >= bodyStyle.lineHeight * breakRules.minBlockLinesBeforeBreak && bodyRect.w >= 60) {
-        const fitted = await fitTextRangeWithBreakRules(
-          sliceAll,
-          bodyRect.w,
-          bodyStyle,
-          bodyRect.h,
-          measurer,
-          breakRules,
-        );
-        if (!fitted.deferred && fitted.range[1] > fitted.range[0]) {
-          const absStart = textFrom + fitted.range[0];
-          const absEnd = textFrom + fitted.range[1];
-          const measured = await measurer([
-            {
-              id: 'body',
-              text: fullText.slice(absStart, absEnd),
-              width: bodyRect.w,
-              style: bodyStyle,
-            },
-          ]);
-          const placedBody: Rect = {
-            ...bodyRect,
-            h: Math.min(bodyRect.h, measured[0].height),
-          };
-          blocks.push({
-            id: createId('lb'),
-            contentId: remainingBody.block.id,
-            pageId,
-            rect: placedBody,
-            styleId: 'body',
-            textRange: [absStart, absEnd],
-            sectionId: section.id,
-          });
-          cursorY = Math.max(
-            cursorY,
-            placedBody.y + placedBody.h + 8,
-            imageRect ? imageRect.y + imageRect.h + 8 : 0,
-          );
-          remainingBody =
-            absEnd < fullText.length ? { block: remainingBody.block, offset: absEnd } : null;
-        } else if (fitted.deferred) {
-          // Весь body на следующую — но если это единственный контент и заголовок уже стоит, ок
-          remainingBody = { block: remainingBody.block, offset: textFrom };
-        }
-      } else if (sliceAll.length) {
-        remainingBody = { block: remainingBody.block, offset: textFrom };
-      }
-    }
+  let templates = selectTemplates(inventory, geometry.spec.columns, geometry.spec.rows);
+  if (!templates.length) {
+    // Fallback: ослабить требования к фото
+    templates = selectTemplates(
+      { ...inventory, imageCount: Math.min(1, availableImages.length) },
+      geometry.spec.columns,
+      geometry.spec.rows,
+    );
+  }
+  if (!templates.length && inventory.hasBody) {
+    templates = selectTemplates(
+      {
+        hasHeading: false,
+        hasBody: true,
+        imageCount: 0,
+        hasFact: false,
+        hasQuote: false,
+        includeSectionHead: false,
+      },
+      geometry.spec.columns,
+      geometry.spec.rows,
+    );
   }
 
-  // Фактоиды / цитаты только на первой полосе секции
-  if (input.includeSectionHead) {
-    const extras = [
-      ...section.blocks.filter((b) => b.role === 'fact' && b.text?.trim()).slice(0, 2),
-      ...section.blocks.filter((b) => b.role === 'quote' && b.text?.trim()).slice(0, 2),
-    ];
-    for (const extra of extras) {
-      const styleId = extra.role === 'quote' ? 'quote' : 'fact';
-      const style = design.typeStyles[styleId] ?? bodyStyle;
-      const maxH = Math.min(style.lineHeight * 4, workBottom - cursorY);
-      if (maxH < style.lineHeight * breakRules.minBlockLinesBeforeBreak) {
-        warnings.push(`Не хватило места для ${styleId} в «${section.title}»`);
-        continue;
-      }
-      const placed = await placeText({
-        content: extra,
-        styleId,
-        style,
-        rect: { x: box.x, y: cursorY, w: box.w * 0.85, h: maxH },
-        pageId,
-        measurer,
-        blocks,
-        sectionId: section.id,
-      });
-      if (placed) cursorY = placed.y + placed.h + 8;
-    }
+  // Смещаем порядок шаблонов по bias для разнообразия вариантов книги
+  const bias = input.templateBias ?? 0;
+  if (templates.length) {
+    const rot = ((bias % templates.length) + templates.length) % templates.length;
+    templates = [...templates.slice(rot), ...templates.slice(0, rot)];
+  }
+
+  type Candidate = {
+    template: CompositionTemplate;
+    layoutBlocks: LayoutBlock[];
+    remainingBody: BodyCursor | null;
+    warnings: string[];
+    placedImageIds: string[];
+    score: ScoreBreakdown;
+  };
+  const candidates: Candidate[] = [];
+  const maxTry = Math.min(templates.length, 6);
+
+  for (let i = 0; i < maxTry; i++) {
+    const template = templates[i];
+    const imageSlots = template.regions.filter((r) => r.role === 'image').length;
+    const imageIds = availableImages.slice(0, imageSlots);
+    const placed = await placeEditorialOnTemplate({
+      design,
+      geometry,
+      template,
+      sectionId: section.id,
+      blocks: section.blocks,
+      assets: input.assets,
+      measurer,
+      pageId,
+      bodyCursor: input.bodyCursor,
+      includeSectionHead: input.includeSectionHead,
+      imageIds,
+      breakRules,
+      workTop,
+      workBottom,
+    });
+    const allBlocks = [...chromeBlocks, ...placed.layoutBlocks];
+    const probePage: PageLayout = {
+      id: pageId,
+      pageType: input.pageType,
+      pageIndex: input.pageIndex,
+      side,
+      gridId: input.gridSpec.id,
+      blocks: allBlocks,
+      warnings: placed.warnings,
+      chapterId: input.chapterId,
+      chapterTitle: input.chapterTitle,
+      folioNumber: input.folioNumber,
+    };
+    const report = validatePageLayout(probePage, box, {
+      design,
+      contentBlocks: section.blocks,
+      requireModuleSnap: 'warning',
+    });
+    if (!report.ok) continue;
+    const score = scorePageLayout(probePage, box, { design, geometry });
+    candidates.push({
+      template,
+      layoutBlocks: allBlocks,
+      remainingBody: placed.remainingBody,
+      warnings: [...placed.warnings, `Шаблон: ${template.nameRu}`],
+      placedImageIds: placed.placedImageIds,
+      score,
+    });
+  }
+
+  candidates.sort((a, b) => b.score.total - a.score.total);
+  const best = candidates[0];
+
+  if (!best) {
+    // Минимальный fallback: пустая полоса с chrome, body остаётся
+    warnings.push('Не удалось подобрать композиционный шаблон');
+    const page: PageLayout = {
+      id: pageId,
+      pageType: input.pageType,
+      pageIndex: input.pageIndex,
+      side,
+      gridId: input.gridSpec.id,
+      blocks: chromeBlocks,
+      warnings,
+      chapterId: input.chapterId,
+      chapterTitle: input.chapterTitle,
+      folioNumber: input.folioNumber,
+      exportName: `${String(input.folioNumber).padStart(3, '0')} — ${input.chapterTitle} · ${pageTypeRu(input.pageType)} · ${sideRu(side)}`,
+    };
+    return {
+      page,
+      remainingBody: input.bodyCursor,
+      warnings,
+      placedImageIds: [],
+    };
   }
 
   const page: PageLayout = {
@@ -852,15 +825,20 @@ async function buildEditorialPage(input: {
     pageIndex: input.pageIndex,
     side,
     gridId: input.gridSpec.id,
-    blocks,
-    warnings,
+    blocks: best.layoutBlocks,
+    warnings: best.warnings,
     chapterId: input.chapterId,
     chapterTitle: input.chapterTitle,
     folioNumber: input.folioNumber,
     exportName: `${String(input.folioNumber).padStart(3, '0')} — ${input.chapterTitle} · ${pageTypeRu(input.pageType)} · ${sideRu(side)}`,
   };
 
-  return { page, remainingBody, warnings, placedImageId };
+  return {
+    page,
+    remainingBody: best.remainingBody,
+    warnings: best.warnings,
+    placedImageIds: best.placedImageIds,
+  };
 }
 
 function collectChrome(chapters: Chapter[]) {
@@ -949,39 +927,6 @@ async function placeText(args: {
   return rect;
 }
 
-function fitImageCrop(
-  asset: Asset | undefined,
-  frame: { w: number; h: number },
-): { x: number; y: number; w: number; h: number } {
-  if (!asset) return { x: 0, y: 0, w: 1, h: 1 };
-  const targetRatio = frame.w / frame.h;
-  const sourceRatio = asset.width / asset.height;
-  if (sourceRatio > targetRatio) {
-    const w = targetRatio / sourceRatio;
-    return { x: (1 - w) / 2, y: 0, w, h: 1 };
-  }
-  const h = sourceRatio / targetRatio;
-  return { x: 0, y: (1 - h) / 2, w: 1, h };
-}
-
-function avoidRect(body: Rect, image: Rect): Rect | null {
-  const overlapX = !(body.x + body.w <= image.x || image.x + image.w <= body.x);
-  const overlapY = !(body.y + body.h <= image.y || image.y + image.h <= body.y);
-  if (!overlapX || !overlapY) return body;
-  if (image.x > body.x + 40) {
-    return { x: body.x, y: body.y, w: image.x - body.x - 8, h: body.h };
-  }
-  const rightX = image.x + image.w + 8;
-  if (rightX < body.x + body.w - 40) {
-    return { x: rightX, y: body.y, w: body.x + body.w - rightX, h: body.h };
-  }
-  const belowY = image.y + image.h + 8;
-  if (belowY < body.y + body.h - 40) {
-    return { x: body.x, y: belowY, w: body.w, h: body.y + body.h - belowY };
-  }
-  return null;
-}
-
 function checkCompleteness(
   chapters: Chapter[],
   pages: PageLayout[],
@@ -1059,7 +1004,10 @@ function scoreBook(
       page.pageType === 'poster'
         ? { x: 0, y: 0, w: design.page.width, h: design.page.height }
         : contentBoxForPage(design, page.side);
-    return scorePageLayout(page, box, { rejectedSignatures: rejected });
+    return scorePageLayout(page, box, {
+      rejectedSignatures: rejected,
+      design,
+    });
   });
   const avg = (key: keyof ScoreBreakdown) =>
     scores.reduce((a, s) => a + s[key], 0) / scores.length;

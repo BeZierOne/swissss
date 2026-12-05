@@ -27,11 +27,11 @@ export interface SectionBundle {
   chapterTitle: string;
 }
 
-/** Группирует блоки главы в смысловые секции (как в candidates). */
+/** Группирует блоки главы в смысловые секции. */
 export function groupChapterSections(chapter: Chapter): SectionBundle[] {
   const map = new Map<string, SectionBundle>();
   const order: string[] = [];
-  let loose = 0;
+  const LOOSE = '__loose__';
 
   for (const block of chapter.blocks) {
     if (
@@ -41,7 +41,8 @@ export function groupChapterSections(chapter: Chapter): SectionBundle[] {
     ) {
       continue;
     }
-    const id = block.sectionId ?? `__loose_${loose++}`;
+    // Все блоки без sectionId — в одну «свободную» секцию (не дробить по одному)
+    const id = block.sectionId ?? LOOSE;
     if (!map.has(id)) {
       map.set(id, {
         id,
@@ -55,7 +56,26 @@ export function groupChapterSections(chapter: Chapter): SectionBundle[] {
     map.get(id)!.blocks.push(block);
   }
 
-  return order.map((id) => map.get(id)!).filter((b) => b.blocks.length > 0);
+  const bundles = order.map((id) => map.get(id)!).filter((b) => b.blocks.length > 0);
+
+  // Фото-only секции без текста — вливаем в первую текстовую
+  const textBundles = bundles.filter((b) =>
+    b.blocks.some((x) => x.role === 'heading' || x.role === 'body'),
+  );
+  const imageOnly = bundles.filter(
+    (b) =>
+      !b.blocks.some((x) => x.role === 'heading' || x.role === 'body') &&
+      b.blocks.some((x) => x.role === 'image'),
+  );
+  if (textBundles.length && imageOnly.length) {
+    for (const imgBundle of imageOnly) {
+      textBundles[0].blocks.push(...imgBundle.blocks);
+    }
+    const imageOnlyIds = new Set(imageOnly.map((b) => b.id));
+    return bundles.filter((b) => !imageOnlyIds.has(b.id));
+  }
+
+  return bundles;
 }
 
 /**

@@ -1,0 +1,21 @@
+{
+  "label": "A4 редакционная",
+  "format": "a4-portrait",
+  "gridId": "a4-6x8-dense",
+  "gridLabel": "Плотная · 6×8",
+  "score": 0.8740367934299355,
+  "blockStyles": [
+    "folio",
+    "heading",
+    "image",
+    "caption",
+    "image",
+    "caption",
+    "image",
+    "caption",
+    "body"
+  ],
+  "warnings": [
+    "Шаблон: Три фото"
+  ]
+}

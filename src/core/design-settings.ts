@@ -34,9 +34,12 @@ export interface StripColors {
 /** Кегль / интерлиньяж / трекинг / выключка по роли (без семейства). */
 export type RoleMetrics = Pick<TypeStyle, 'size' | 'lineHeight' | 'tracking' | 'align'>;
 
+/** Специальное значение: движок сам выбирает сетку по контенту. */
+export const GRID_PRESET_AUTO = 'auto';
+
 export interface StripDesignSettings {
   format: PageFormatId;
-  /** id из MODULAR_GRID_BLUEPRINTS */
+  /** id из MODULAR_GRID_BLUEPRINTS или `auto` */
   gridPresetId: string;
   density: DensityId;
   colors: StripColors;
@@ -75,7 +78,7 @@ export const DEFAULT_STRIP_COLORS: StripColors = {
 
 export const DEFAULT_STRIP_DESIGN_SETTINGS: StripDesignSettings = {
   format: 'a4-portrait',
-  gridPresetId: defaultBlueprintId('a4-portrait'),
+  gridPresetId: GRID_PRESET_AUTO,
   density: 'normal',
   colors: { ...DEFAULT_STRIP_COLORS },
   facingPages: true,
@@ -114,29 +117,43 @@ export function applyStripDesignSettings(
 ): DesignSystem {
   const page = FORMAT_SIZES[settings.format];
   const baseline = baselineFromSettings(settings);
+  const auto = settings.gridPresetId === GRID_PRESET_AUTO;
 
-  let blueprint = getBlueprint(settings.gridPresetId);
-  if (!blueprint || !blueprint.formats.includes(settings.format)) {
+  let blueprint = auto ? undefined : getBlueprint(settings.gridPresetId);
+  if (!auto && (!blueprint || !blueprint.formats.includes(settings.format))) {
     const id = defaultBlueprintId(settings.format);
     blueprint = getBlueprint(id) ?? blueprintsForFormat(settings.format)[0];
   }
-  if (!blueprint) {
+  if (!auto && !blueprint) {
+    throw new Error('Нет пресетов модульной сетки для формата');
+  }
+
+  // При Авто — берём дефолт формата только как временные поля/маржины;
+  // compose позже переранжирует кандидатов по контенту.
+  const formatBlueprints = blueprintsForFormat(settings.format);
+  const seedBlueprint =
+    blueprint ?? getBlueprint(defaultBlueprintId(settings.format)) ?? formatBlueprints[0];
+  if (!seedBlueprint) {
     throw new Error('Нет пресетов модульной сетки для формата');
   }
 
   const resolved = resolveModularGrid({
     pageWidth: page.width,
     pageHeight: page.height,
-    blueprint,
+    blueprint: seedBlueprint,
     baseline,
   });
 
-  // Кандидаты: выбранный + несколько соседних того же формата (для вариантов книги).
-  const formatBlueprints = blueprintsForFormat(settings.format);
-  const neighborSpecs: GridSpec[] = [resolved.spec];
-  for (const bp of formatBlueprints) {
-    if (bp.id === blueprint.id) continue;
-    if (neighborSpecs.length >= 6) break;
+  // Кандидаты: при Авто — все пресеты формата; иначе выбранный + соседи.
+  const neighborSpecs: GridSpec[] = [];
+  const source = auto
+    ? formatBlueprints
+    : [
+        seedBlueprint,
+        ...formatBlueprints.filter((bp) => bp.id !== seedBlueprint.id),
+      ];
+  for (const bp of source) {
+    if (neighborSpecs.length >= (auto ? 12 : 6)) break;
     try {
       const alt = resolveModularGrid({
         pageWidth: page.width,
@@ -149,6 +166,7 @@ export function applyStripDesignSettings(
       // skip
     }
   }
+  if (!neighborSpecs.length) neighborSpecs.push(resolved.spec);
 
   const typeStyles: Record<string, TypeStyle> = { ...base.typeStyles };
   for (const role of TEXT_STYLE_ROLES) {
@@ -213,13 +231,20 @@ export function patchRoleMetrics(
   };
 }
 
-/** При смене формата подставляет дефолтный пресет сетки этого формата. */
+/** При смене формата: Авто остаётся Авто; иначе дефолт пресета формата. */
 export function withFormat(settings: StripDesignSettings, format: PageFormatId): StripDesignSettings {
+  if (settings.gridPresetId === GRID_PRESET_AUTO) {
+    return { ...settings, format };
+  }
   const current = getBlueprint(settings.gridPresetId);
   if (current?.formats.includes(format)) {
     return { ...settings, format };
   }
   return { ...settings, format, gridPresetId: defaultBlueprintId(format) };
+}
+
+export function isGridAuto(settings: StripDesignSettings): boolean {
+  return settings.gridPresetId === GRID_PRESET_AUTO;
 }
 
 export function filterGridsByColumns(grids: GridSpec[], columns: number): GridSpec[] {
