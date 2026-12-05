@@ -22,12 +22,66 @@ export async function renderVersionToFigma(
   const nodeIds: string[] = [];
   const issues: ValidationReport['issues'] = [];
 
+  // Группы разворотов на холсте (только export)
+  const spreadGroups = new Map<string, FrameNode>();
+  if (mode === 'export' && version.spreads.length) {
+    for (const spread of version.spreads) {
+      const group = figma.createFrame();
+      group.name = spread.label ?? `Разворот · ${spread.kind}`;
+      group.fills = [];
+      group.clipsContent = false;
+      group.layoutMode = 'HORIZONTAL';
+      group.primaryAxisSizingMode = 'AUTO';
+      group.counterAxisSizingMode = 'AUTO';
+      group.itemSpacing = 0;
+      writeNodeMeta(group, 'spreadId', spread.id);
+      writeNodeMeta(group, 'spreadKind', spread.kind);
+      if (spread.chapterId) writeNodeMeta(group, 'chapterId', spread.chapterId);
+      writeNodeMeta(group, 'versionId', version.id);
+      figma.currentPage.appendChild(group);
+      spreadGroups.set(spread.id, group);
+      nodeIds.push(group.id);
+    }
+  }
+
+  const pageToSpread = new Map<string, string>();
+  for (const spread of version.spreads) {
+    if (spread.leftPageId) pageToSpread.set(spread.leftPageId, spread.id);
+    if (spread.rightPageId) pageToSpread.set(spread.rightPageId, spread.id);
+    if (spread.singlePageId) pageToSpread.set(spread.singlePageId, spread.id);
+  }
+
+  let cursorX = 0;
   for (const page of version.pages) {
-    const box = contentBoxForPage(project.design, page.side);
-    const report = validatePageLayout(page, box);
+    const box =
+      page.pageType === 'poster'
+        ? { x: 0, y: 0, w: project.design.page.width, h: project.design.page.height }
+        : contentBoxForPage(project.design, page.side);
+    const report = validatePageLayout(page, box, {
+      allowOverlap: page.pageType === 'poster',
+    });
     issues.push(...report.issues);
     const frame = await createPageFrame(project, page, version, mode);
+    const spreadId = pageToSpread.get(page.id);
+    const group = spreadId ? spreadGroups.get(spreadId) : undefined;
+    if (group && mode === 'export') {
+      group.appendChild(frame);
+    } else {
+      frame.x = cursorX;
+      frame.y = 0;
+      cursorX += frame.width + 40;
+    }
     nodeIds.push(frame.id);
+  }
+
+  // Разнести группы разворотов по горизонтали
+  if (mode === 'export') {
+    let gx = 0;
+    for (const group of spreadGroups.values()) {
+      group.x = gx;
+      group.y = 0;
+      gx += group.width + 80;
+    }
   }
 
   return {
@@ -44,18 +98,26 @@ async function createPageFrame(
   mode: 'preview-temp' | 'export',
 ): Promise<FrameNode> {
   const frame = figma.createFrame();
-  const index = String(page.pageIndex + 1).padStart(3, '0');
+  const index = String(page.folioNumber ?? page.pageIndex + 1).padStart(3, '0');
+  const sideLabel =
+    page.side === 'left' ? 'левая' : page.side === 'right' ? 'правая' : 'полоса';
   frame.name =
     mode === 'export'
-      ? `${index} — ${version.label ?? page.pageType}`
+      ? page.exportName ??
+        `${index} — ${page.chapterTitle ?? version.label ?? 'книга'} · ${page.pageType} · ${sideLabel}`
       : `__swissss_preview_${page.id}`;
   frame.resize(ptToFigmaUnits(project.design.page.width), ptToFigmaUnits(project.design.page.height));
   frame.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.paper) }];
   frame.clipsContent = true;
-  frame.x = page.pageIndex * (frame.width + 40);
+  frame.x = 0;
   frame.y = 0;
   writeNodeMeta(frame, 'pageId', page.id);
   writeNodeMeta(frame, 'versionId', version.id);
+  writeNodeMeta(frame, 'pageType', page.pageType);
+  writeNodeMeta(frame, 'side', page.side);
+  if (page.chapterId) writeNodeMeta(frame, 'chapterId', page.chapterId);
+  if (page.chapterTitle) writeNodeMeta(frame, 'chapterTitle', page.chapterTitle);
+  if (page.folioNumber != null) writeNodeMeta(frame, 'folio', String(page.folioNumber));
 
   const sectionFrames = new Map<string, FrameNode>();
 
@@ -104,7 +166,13 @@ async function createPageFrame(
     const loaded = await loadFontWithFallback(style?.family ?? 'PT Sans', style?.style ?? 'Regular');
     const textNode = figma.createText();
     textNode.fontName = loaded.fontName;
-    const fullText = content?.text ?? '';
+    const fullText =
+      content?.text ??
+      (block.styleId === 'folio' && page.folioNumber != null
+        ? String(page.folioNumber)
+        : block.styleId === 'runningHeader'
+          ? page.chapterTitle ?? project.title
+          : '');
     const slice = block.textRange ? fullText.slice(block.textRange[0], block.textRange[1]) : fullText;
     textNode.fontSize = style?.size ?? 10;
     textNode.lineHeight = { value: style?.lineHeight ?? 14, unit: 'PIXELS' };
@@ -148,7 +216,12 @@ async function createPageFrame(
     parent.appendChild(textNode);
   }
 
-  figma.currentPage.appendChild(frame);
+  // Родитель добавит frame в группу разворота или на страницу
+  if (mode === 'preview-temp') {
+    figma.currentPage.appendChild(frame);
+  } else if (frame.parent == null) {
+    figma.currentPage.appendChild(frame);
+  }
   return frame;
 }
 

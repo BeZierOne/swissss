@@ -39,7 +39,8 @@ import {
   type StripDraft,
   type StripPhoto,
 } from '@core/strip-draft';
-import { buildProjectFromMaterials, composeFirstPageVariants } from '@core/project';
+import { buildProjectFromMaterials, composeBookProjectVariants } from '@core/project';
+import { pagesOfSpread } from '@core/spreads';
 import { createHeuristicMeasurer, type TextMeasurer } from '@core/typography';
 import { createDemoMaterials } from '../presets/demo-fixture';
 import { Badge } from '@/components/ui/badge';
@@ -51,6 +52,7 @@ import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { FontPicker } from '@/components/FontPicker';
 import { PagePreview } from '@/components/PagePreview';
+import { SpreadPreview } from '@/components/SpreadPreview';
 import { RoleMetricsEditor } from '@/components/RoleStyleEditor';
 import { StepNav, type WizardStep } from '@/components/StepNav';
 import { createRequestId, requestFromPlugin, startPluginBridge } from './plugin-bridge';
@@ -71,6 +73,7 @@ export function App() {
   const [project, setProject] = useState<BookProject | null>(null);
   const [versions, setVersions] = useState<LayoutVersion[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | undefined>();
+  const [activeSpreadId, setActiveSpreadId] = useState<string | undefined>();
   const [status, setStatus] = useState('Готов к работе');
   const [busy, setBusy] = useState(false);
   const [pluginOnline, setPluginOnline] = useState(false);
@@ -105,7 +108,13 @@ export function App() {
 
   const summary = useMemo(() => summarizeStripDraft(draft), [draft]);
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? versions[0];
-  const activePage = activeVersion?.pages[0];
+  const activeSpread =
+    activeVersion?.spreads.find((s) => s.id === activeSpreadId) ?? activeVersion?.spreads[0];
+  const activeSpreadPages =
+    activeVersion && activeSpread
+      ? pagesOfSpread(activeSpread, activeVersion.pages)
+      : activeVersion?.pages.slice(0, 1) ?? [];
+  const activePage = activeSpreadPages[0] ?? activeVersion?.pages[0];
   const unlockedThrough: WizardStep = versions.length ? 3 : summary.ready ? 3 : 2;
 
   function patchSettings(patch: Partial<StripDesignSettings>) {
@@ -324,7 +333,7 @@ export function App() {
     try {
       const { materials, assets } = stripDraftToMaterials(draft);
       const design = applyStripDesignSettings(settings);
-      const draftProject = buildProjectFromMaterials('Учебная полоса', materials, assets, design);
+      const draftProject = buildProjectFromMaterials('Учебная книга', materials, assets, design);
       let measurer: TextMeasurer = createHeuristicMeasurer();
       let measureMode = 'эвристика';
       if (pluginOnline) {
@@ -332,12 +341,13 @@ export function App() {
         measurer = createBridgeMeasurer();
         measureMode = 'Figma textAutoResize=HEIGHT';
       } else {
-        setStatus(mode === 'append' ? 'Генерирую ещё варианты…' : 'Генерирую варианты…');
+        setStatus(mode === 'append' ? 'Генерирую ещё варианты…' : 'Сверстываю книгу…');
       }
-      const result = await composeFirstPageVariants(draftProject, {
+      const result = await composeBookProjectVariants(draftProject, {
         seed: Date.now() % 1_000_000,
-        variantCount: 4,
+        variantCount: 3,
         measurer,
+        preferPoster: settings.allowPosterSpreads && settings.facingPages,
       });
       const nextVersions =
         mode === 'append'
@@ -356,7 +366,12 @@ export function App() {
           mode === 'append' ? activeVersionId ?? nextVersions[0]?.id : nextVersions[0]?.id,
       });
       setVersions(nextVersions);
-      if (mode !== 'append' || !activeVersionId) setActiveVersionId(nextVersions[0]?.id);
+      if (mode !== 'append' || !activeVersionId) {
+        setActiveVersionId(nextVersions[0]?.id);
+        setActiveSpreadId(nextVersions[0]?.spreads[0]?.id);
+      }
+      const pageCount = nextVersions[0]?.pages.length ?? 0;
+      const spreadCount = nextVersions[0]?.spreads.length ?? 0;
       setWarnings(
         [
           ...result.warnings,
@@ -367,7 +382,7 @@ export function App() {
       );
       setStatus(
         nextVersions.length
-          ? `${mode === 'append' ? 'Добавлено' : 'Готово'}: ${result.versions.length} · всего ${nextVersions.length} · ${measureMode}`
+          ? `${mode === 'append' ? 'Добавлено' : 'Готово'}: ${result.versions.length} вар. · ${pageCount} полос · ${spreadCount} разворотов · ${measureMode}`
           : 'Валидных вариантов нет',
       );
       if (nextVersions.length) setStep(3);
@@ -445,7 +460,7 @@ export function App() {
       <header className="flex items-start justify-between gap-3 border-b border-border px-3 py-3">
         <div className="min-w-0 space-y-1">
           <h1 className="truncate text-base font-semibold tracking-tight">Швейцар</h1>
-          <p className="text-2xs text-muted-foreground">Блоки · цвета · два шрифта</p>
+          <p className="text-2xs text-muted-foreground">Книга · развороты · главы</p>
         </div>
         <Badge variant={pluginOnline ? 'default' : 'muted'}>{pluginOnline ? 'online' : 'offline'}</Badge>
       </header>
@@ -457,8 +472,8 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Формат полосы, цвета издания и два шрифта: для заголовков и для текста. Кегли ролей —
-                в «Дополнительно».
+                Формат, развороты, цвета и два шрифта. Длинный текст уйдёт на несколько полос
+                автоматически. Кегли ролей — в «Дополнительно».
               </Hint>
 
               <Field label="Формат страницы">
@@ -509,6 +524,28 @@ export function App() {
                   ))}
                 </select>
               </Field>
+
+              <div className="space-y-2 rounded-md border border-border px-3 py-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4"
+                    checked={settings.facingPages}
+                    onChange={(e) => patchSettings({ facingPages: e.target.checked })}
+                  />
+                  Развороты (левая / правая, зеркальные поля)
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4"
+                    checked={settings.allowPosterSpreads}
+                    disabled={!settings.facingPages}
+                    onChange={(e) => patchSettings({ allowPosterSpreads: e.target.checked })}
+                  />
+                  Плакатные развороты (фото на две полосы)
+                </label>
+              </div>
 
               <Separator />
               <p className="text-xs font-medium">Цвета</p>
@@ -725,7 +762,7 @@ export function App() {
                 </Button>
                 <Button onClick={() => void composePage('replace')} disabled={busy || !summary.ready}>
                   {busy ? <Loader2 className="animate-spin" /> : <LayoutTemplate />}
-                  Сверстать варианты
+                  Сверстать книгу
                 </Button>
               </div>
             </div>
@@ -734,7 +771,10 @@ export function App() {
 
         {step === 3 && (
           <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
-            <Hint>Выберите вариант и сразу экспортируйте его в Figma.</Hint>
+            <Hint>
+              Варианты книги с разворотами. Экспорт создаёт именованные полосы и группы разворотов в
+              Figma.
+            </Hint>
             {!versions.length ? (
               <EmptyState>Вариантов пока нет — сверстайте на шаге 2.</EmptyState>
             ) : (
@@ -777,7 +817,8 @@ export function App() {
 
                 {activeVersion && (
                   <p className="text-xs text-muted-foreground">
-                    Выбран: {activeVersion.label ?? activeVersion.id} · оценка{' '}
+                    {activeVersion.label ?? activeVersion.id} · {activeVersion.pages.length} полос ·{' '}
+                    {activeVersion.spreads.length} разворотов · оценка{' '}
                     {activeVersion.score.total.toFixed(2)}
                   </p>
                 )}
@@ -792,7 +833,7 @@ export function App() {
 
                 <div className="grid min-h-0 flex-1 grid-cols-2 gap-2 overflow-auto">
                   {versions.map((version) => {
-                    const page = version.pages[0];
+                    const spread = version.spreads[0];
                     const selected = version.id === activeVersion?.id;
                     return (
                       <button
@@ -800,6 +841,7 @@ export function App() {
                         type="button"
                         onClick={() => {
                           setActiveVersionId(version.id);
+                          setActiveSpreadId(version.spreads[0]?.id);
                           setFigmaPreview(null);
                         }}
                         className={`overflow-hidden rounded-md border text-left ${
@@ -808,16 +850,23 @@ export function App() {
                             : 'border-border hover:border-muted-foreground'
                         }`}
                       >
-                        {project && page ? (
+                        {project && spread ? (
+                          <SpreadPreview
+                            project={project}
+                            spread={spread}
+                            pages={version.pages}
+                            className="aspect-[3/2] w-full bg-white"
+                          />
+                        ) : project && version.pages[0] ? (
                           <PagePreview
                             project={project}
-                            page={page}
+                            page={version.pages[0]}
                             className="aspect-[3/4] w-full bg-white"
                           />
                         ) : null}
                         <div className="flex items-center justify-between border-t border-border px-2 py-1">
                           <span className="truncate text-2xs font-medium">
-                            {version.label ?? version.id}
+                            {version.label ?? version.id} · {version.pages.length} п.
                           </span>
                           <span className="text-2xs tabular-nums text-muted-foreground">
                             {version.score.total.toFixed(2)}
@@ -828,12 +877,59 @@ export function App() {
                   })}
                 </div>
 
-                {project && activePage && (
-                  <ScrollArea className="max-h-40 rounded-md border border-border bg-muted/40 p-2">
-                    <PagePreview
+                {project && activeVersion && activeSpread && (
+                  <div className="space-y-2 rounded-md border border-border bg-muted/40 p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          activeVersion.spreads.findIndex((s) => s.id === activeSpread.id) <= 0
+                        }
+                        onClick={() => {
+                          const idx = activeVersion.spreads.findIndex(
+                            (s) => s.id === activeSpread.id,
+                          );
+                          const prev = activeVersion.spreads[idx - 1];
+                          if (prev) {
+                            setActiveSpreadId(prev.id);
+                            setFigmaPreview(null);
+                          }
+                        }}
+                      >
+                        <ChevronLeft />
+                        Разворот
+                      </Button>
+                      <p className="min-w-0 flex-1 truncate text-center text-2xs text-muted-foreground">
+                        {activeSpread.label ?? activeSpread.id}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          activeVersion.spreads.findIndex((s) => s.id === activeSpread.id) >=
+                          activeVersion.spreads.length - 1
+                        }
+                        onClick={() => {
+                          const idx = activeVersion.spreads.findIndex(
+                            (s) => s.id === activeSpread.id,
+                          );
+                          const next = activeVersion.spreads[idx + 1];
+                          if (next) {
+                            setActiveSpreadId(next.id);
+                            setFigmaPreview(null);
+                          }
+                        }}
+                      >
+                        Разворот
+                        <ChevronRight />
+                      </Button>
+                    </div>
+                    <SpreadPreview
                       project={project}
-                      page={activePage}
-                      className="mx-auto max-h-36 w-full bg-white"
+                      spread={activeSpread}
+                      pages={activeVersion.pages}
+                      className="mx-auto max-h-44 w-full bg-white"
                     />
                     {figmaPreview && (
                       <img
@@ -842,7 +938,7 @@ export function App() {
                         className="mx-auto mt-2 max-h-36 w-full object-contain"
                       />
                     )}
-                  </ScrollArea>
+                  </div>
                 )}
               </>
             )}
