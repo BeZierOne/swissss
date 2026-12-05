@@ -79,6 +79,12 @@ export const CompositionRulesSchema = z.object({
     .default({ min: 45, max: 75 }),
   allowBleedForPageTypes: z.array(PageTypeSchema).default(['poster']),
   maxPosterSpreadsInARow: z.number().int().min(0).default(1),
+  /** Минимум строк в конце полосы, если текст продолжается (висячая строка). */
+  minWidowLines: z.number().int().min(1).default(2),
+  /** Минимум строк переноса на следующую полосу (сирота). */
+  minOrphanLines: z.number().int().min(1).default(2),
+  /** Минимальная высота текстового блока в долях интерлиньяжа до переноса. */
+  minBlockLinesBeforeBreak: z.number().int().min(1).default(3),
 });
 export type CompositionRules = z.infer<typeof CompositionRulesSchema>;
 
@@ -177,14 +183,26 @@ export const PageLayoutSchema = z.object({
   gridId: z.string(),
   blocks: z.array(LayoutBlockSchema),
   warnings: z.array(z.string()).default([]),
+  chapterId: z.string().optional(),
+  chapterTitle: z.string().optional(),
+  /** Логический номер полосы (folio), 1-based. */
+  folioNumber: z.number().int().positive().optional(),
+  /** Имя для экспорта / UI. */
+  exportName: z.string().optional(),
 });
 export type PageLayout = z.infer<typeof PageLayoutSchema>;
+
+export const SpreadKindSchema = z.enum(['editorial', 'poster', 'blank', 'cover']);
+export type SpreadKind = z.infer<typeof SpreadKindSchema>;
 
 export const SpreadLayoutSchema = z.object({
   id: z.string().min(1),
   leftPageId: z.string().optional(),
   rightPageId: z.string().optional(),
   singlePageId: z.string().optional(),
+  kind: SpreadKindSchema.default('editorial'),
+  chapterId: z.string().optional(),
+  label: z.string().optional(),
 });
 export type SpreadLayout = z.infer<typeof SpreadLayoutSchema>;
 

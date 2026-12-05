@@ -128,7 +128,7 @@ export async function generateEditorialVariants(
       seed: options.seed + index,
       designSystemRevision: 'swiss-editorial-v1',
       pages: [item.page],
-      spreads: [{ id: createId('spr'), singlePageId: item.page.id }],
+      spreads: [{ id: createId('spr'), singlePageId: item.page.id, kind: 'editorial' as const }],
       score: item.score,
       createdAt: new Date().toISOString(),
       label: `Вариант ${index + 1}`,

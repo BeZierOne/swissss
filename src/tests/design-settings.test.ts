@@ -10,9 +10,11 @@ import { HEADING_FONT_ROLES, TEXT_STYLE_ROLES } from '../core/roles';
 import { A4_HEIGHT_PT, A4_WIDTH_PT, mmToPt } from '../core/units';
 
 describe('design-settings', () => {
-  it('применяет формат, цвета и два шрифта ко всем ролям', () => {
+  it('применяет формат, цвета, развороты и два шрифта ко всем ролям', () => {
     const design = applyStripDesignSettings({
       ...DEFAULT_STRIP_DESIGN_SETTINGS,
+      facingPages: true,
+      allowPosterSpreads: false,
       colors: {
         paper: '#FFFFFF',
         text: '#111111',
@@ -24,6 +26,8 @@ describe('design-settings', () => {
     });
     expect(design.page.width).toBeCloseTo(A4_WIDTH_PT, 2);
     expect(design.page.height).toBeCloseTo(A4_HEIGHT_PT, 2);
+    expect(design.page.facingPages).toBe(true);
+    expect(design.rules.maxPosterSpreadsInARow).toBe(0);
     expect(design.colors.paper).toBe('#FFFFFF');
     expect(design.colors.heading).toBe('#AA0000');
     for (const role of HEADING_FONT_ROLES) {

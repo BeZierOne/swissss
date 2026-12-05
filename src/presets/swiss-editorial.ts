@@ -35,7 +35,10 @@ export function createSwissEditorialDesign(): DesignSystem {
       targetCharsPerLine: { min: 45, max: 75 },
       allowBleedForPageTypes: ['poster'],
       maxPosterSpreadsInARow: 1,
+      minWidowLines: 2,
+      minOrphanLines: 2,
+      minBlockLinesBeforeBreak: 3,
     },
-    pageTypes: ['editorial', 'photo-led', 'chapter-opener'],
+    pageTypes: ['editorial', 'photo-led', 'chapter-opener', 'poster'],
   };
 }
