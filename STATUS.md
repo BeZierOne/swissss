@@ -1,29 +1,54 @@
 # STATUS — Швейцар
 
+## UI-библиотека (решение)
+
+**shadcn/ui** (New York) на Tailwind 3 + Radix. Компоненты вендорятся в репозитории. Шрифт IBM Plex Sans и Lucide — из npm, без CDN. Сборка Vite + singlefile совместима с iframe Figma. Светлая/тёмная тема через `figma-light` / `figma-dark`.
+
 ## Этап 1 — рабочий каркас
 
-**Статус:** реализован в коде (сборка и юнит-тесты).
+**Статус:** выполнен (PR #1).
+
+- Каркас TS / React / Vite / esbuild / Vitest / Zod
+- Импорт выделения и файлов, список материалов (RU)
+- Ядро: `schema`, `units`, `content`
+
+## Этап 2 — первая реальная полоса
+
+**Статус:** выполнен в коде + частичная проверка через Figma MCP (PR #2).
 
 ### Сделано
 
-- Каркас TypeScript / React / Vite / esbuild / Vitest / Zod
-- `manifest.json`, UI iframe, plugin main
-- UI на **shadcn/ui + Tailwind + Radix** (локальные ресурсы, без CDN)
-- Светлая/тёмная тема под классы Figma
-- Импорт выделения и файлов, список материалов (RU)
-- Чистые модули: `schema`, `units`, `content`
-- Сообщения UI↔main с `requestId`
-- README с установкой и импортом
+- Пресеты сеток (18 шт.), геометрия модулей, span, overlap
+- Пресет `swiss-editorial` с **PT Sans** (fallback Inter/Roboto)
+- Измерение текста: эвристика + адаптер Figma (`textAutoResize=HEIGHT`, кэш, fallback)
+- При online-плагине UI вызывает `MEASURE_TEXT_BATCH` перед генерацией
+- Генерация нескольких валидных вариантов + scoring
+- SVG-превью и PNG через `exportAsync` (временный фрейм удаляется)
+- Экспорт нативных слоёв; метаданные через `setSharedPluginData('swissss', …)`
+- Синтетические фикстуры; 17 юнит-тестов
 
-### UI-библиотека (решение)
+### Проверка Figma MCP (2026-03-05)
 
-Выбран **shadcn/ui** (компоненты в `src/ui/components/ui`) на Tailwind 3 и Radix. Сборка Vite + `vite-plugin-singlefile` совместима с iframe Figma. Шрифт IBM Plex Sans и Lucide — из npm.
+Файл заказчика [`g6CPNizIvyvLviT3JbGHvU`](https://www.figma.com/design/g6CPNizIvyvLviT3JbGHvU/Swissss) — **чтение OK**, **запись через MCP запрещена** (seat/Full gate). Результаты рендера оставлены в отдельном файле команды:
 
-### Не проверено вручную
+- [Swissss · MCP verify](https://www.figma.com/design/aLUmib4M5U1HjrTdGOzcy5) · страница `Swissss · MCP verify · этап 2`
 
-- Открытие в **Figma Desktop** (в среде агента Desktop нет)
-- Фактический импорт выделения и изображений внутри Figma
-- Визуальная проверка светлой/тёмной темы в iframe Figma
+| Проверка | Результат |
+|---|---|
+| Загрузка PT Sans Regular/Bold | OK (без fallback) |
+| `textAutoResize=HEIGHT` + удаление temp-узлов | OK, leftovers = [] |
+| Рендер frame/text/rectangle + image fill | OK, 3 варианта A4 |
+| Размер A4 ≈ 595.28×841.89 | OK (float canvas) |
+| `setPluginData` | **недоступен** в MCP host |
+| `setSharedPluginData('swissss', …)` | OK — адаптер переведён |
+| Запуск самого плагина (manifest UI) | **не проверено** (MCP не хостит plugin) |
+| Запись страницы в файл заказчика | **не удалось** (seat) |
+
+### Не проверено вручную в Figma Desktop
+
+- Import plugin from manifest и полный UI-сценарий
+- `clientStorage` / повторное открытие проекта
+- Физический PDF-экспорт A4 из Figma
 
 ### Команды проверки
 
@@ -33,6 +58,6 @@ npm run build
 npm test
 ```
 
-## Этап 2+
+## Этап 3+
 
-Не начат в этой ветке.
+Не начат: пагинация, референс PDF/Figma, locks, словарь команд, стабилизация.

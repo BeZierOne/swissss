@@ -1,0 +1,181 @@
+/// <reference types="@figma/plugin-typings" />
+import type { BookProject, LayoutVersion, PageLayout, ValidationReport } from '../core/schema';
+import { contentBoxForPage } from '../core/grid';
+import { ptToFigmaUnits } from '../core/units';
+import { validatePageLayout } from '../core/validation';
+import { base64ToBytes, bytesToBase64 } from './base64';
+import { loadFontWithFallback } from './figma-measure';
+import { writeNodeMeta } from './plugin-data';
+
+export interface RenderResult {
+  version: LayoutVersion;
+  nodeIds: string[];
+  report: ValidationReport;
+}
+
+export async function renderVersionToFigma(
+  project: BookProject,
+  version: LayoutVersion,
+  mode: 'preview-temp' | 'export',
+): Promise<RenderResult> {
+  const nodeIds: string[] = [];
+  const issues: ValidationReport['issues'] = [];
+
+  for (const page of version.pages) {
+    const box = contentBoxForPage(project.design, page.side);
+    const report = validatePageLayout(page, box);
+    issues.push(...report.issues);
+    const frame = await createPageFrame(project, page, version, mode);
+    nodeIds.push(frame.id);
+  }
+
+  return {
+    version,
+    nodeIds,
+    report: { ok: !issues.some((i) => i.severity === 'error'), issues },
+  };
+}
+
+async function createPageFrame(
+  project: BookProject,
+  page: PageLayout,
+  version: LayoutVersion,
+  mode: 'preview-temp' | 'export',
+): Promise<FrameNode> {
+  const frame = figma.createFrame();
+  const index = String(page.pageIndex + 1).padStart(3, '0');
+  frame.name =
+    mode === 'export'
+      ? `${index} — ${version.label ?? page.pageType}`
+      : `__swissss_preview_${page.id}`;
+  frame.resize(ptToFigmaUnits(project.design.page.width), ptToFigmaUnits(project.design.page.height));
+  frame.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.paper) }];
+  frame.clipsContent = true;
+  frame.x = page.pageIndex * (frame.width + 40);
+  frame.y = 0;
+  writeNodeMeta(frame, 'pageId', page.id);
+  writeNodeMeta(frame, 'versionId', version.id);
+
+  for (const block of page.blocks) {
+    const content = findContent(project, block.contentId);
+    if (block.styleId === 'image' || content?.role === 'image') {
+      const asset = project.assets.find((a) => a.id === content?.assetId || a.id === block.contentId);
+      const rect = figma.createRectangle();
+      rect.name = `image · ${asset?.name ?? block.contentId}`;
+      rect.x = ptToFigmaUnits(block.rect.x);
+      rect.y = ptToFigmaUnits(block.rect.y);
+      rect.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
+      if (asset?.dataUrl) {
+        const image = figma.createImage(dataUrlToBytes(asset.dataUrl));
+        rect.fills = [{ type: 'IMAGE', scaleMode: 'FILL', imageHash: image.hash }];
+      } else {
+        rect.fills = [{ type: 'SOLID', color: { r: 0.85, g: 0.85, b: 0.85 } }];
+      }
+      writeNodeMeta(rect, 'blockId', block.id);
+      frame.appendChild(rect);
+      continue;
+    }
+
+    const style = block.styleId ? project.design.typeStyles[block.styleId] : undefined;
+    const loaded = await loadFontWithFallback(style?.family ?? 'PT Sans', style?.style ?? 'Regular');
+    const textNode = figma.createText();
+    textNode.fontName = loaded.fontName;
+    const fullText = content?.text ?? '';
+    const slice = block.textRange ? fullText.slice(block.textRange[0], block.textRange[1]) : fullText;
+    textNode.fontSize = style?.size ?? 10;
+    textNode.lineHeight = { value: style?.lineHeight ?? 14, unit: 'PIXELS' };
+    textNode.letterSpacing = { value: style?.tracking ?? 0, unit: 'PIXELS' };
+    textNode.characters = slice || ' ';
+    textNode.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.text) }];
+    textNode.textAlignHorizontal = mapAlign(style?.align ?? 'left');
+    textNode.textAutoResize = 'HEIGHT';
+    textNode.x = ptToFigmaUnits(block.rect.x);
+    textNode.y = ptToFigmaUnits(block.rect.y);
+    textNode.resize(
+      ptToFigmaUnits(block.rect.w),
+      ptToFigmaUnits(Math.max(style?.lineHeight ?? 14, block.rect.h)),
+    );
+    // Не даём тексту визуально вылезти за заложенный прямоугольник макета
+    if (textNode.height > ptToFigmaUnits(block.rect.h) + 0.5) {
+      textNode.textAutoResize = 'NONE';
+      textNode.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
+    }
+    textNode.name = `${block.styleId ?? 'text'} · ${content?.role ?? 'block'}`;
+    writeNodeMeta(textNode, 'blockId', block.id);
+    frame.appendChild(textNode);
+  }
+
+  figma.currentPage.appendChild(frame);
+  return frame;
+}
+
+export async function exportPagePreviewPng(
+  project: BookProject,
+  page: PageLayout,
+  versionLabel = 'preview',
+): Promise<string> {
+  const tempVersion: LayoutVersion = {
+    id: 'tmp',
+    seed: 0,
+    designSystemRevision: 'tmp',
+    pages: [page],
+    spreads: [],
+    score: {
+      referenceFit: 0,
+      hierarchy: 0,
+      imageIntegrity: 0,
+      balance: 0,
+      rhythm: 0,
+      novelty: 0,
+      total: 0,
+    },
+    createdAt: new Date().toISOString(),
+    label: versionLabel,
+  };
+
+  let frame: FrameNode | null = null;
+  try {
+    frame = await createPageFrame(project, page, tempVersion, 'preview-temp');
+    const bytes = await frame.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: 1 } });
+    return bytesToBase64(bytes);
+  } finally {
+    frame?.remove();
+  }
+}
+
+function findContent(project: BookProject, contentId: string) {
+  for (const chapter of project.chapters) {
+    const block = chapter.blocks.find((b) => b.id === contentId);
+    if (block) return block;
+  }
+  return undefined;
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
+  return base64ToBytes(base64);
+}
+
+function mapAlign(align: string): 'LEFT' | 'RIGHT' | 'CENTER' | 'JUSTIFIED' {
+  switch (align) {
+    case 'right':
+      return 'RIGHT';
+    case 'center':
+      return 'CENTER';
+    case 'justify':
+      return 'JUSTIFIED';
+    default:
+      return 'LEFT';
+  }
+}
+
+function hexToRgb(hex: string): RGB {
+  const raw = hex.replace('#', '');
+  const value = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  const n = Number.parseInt(value, 16);
+  return {
+    r: ((n >> 16) & 255) / 255,
+    g: ((n >> 8) & 255) / 255,
+    b: (n & 255) / 255,
+  };
+}
