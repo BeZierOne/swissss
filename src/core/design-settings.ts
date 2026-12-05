@@ -33,6 +33,10 @@ export interface StripDesignSettings {
   columns: number;
   density: DensityId;
   colors: StripColors;
+  /** Развороты: зеркальные inner/outer поля, превью левая/правая. */
+  facingPages: boolean;
+  /** Разрешить плакатные развороты (изображение на две полосы). */
+  allowPosterSpreads: boolean;
   /** Шрифт заголовков: kicker, heading, subheading, quote, fact. */
   headingFont: FontChoice;
   /** Шрифт текста: body, lead, caption, credit, footnote, колонтитул, folio. */
@@ -64,6 +68,8 @@ export const DEFAULT_STRIP_DESIGN_SETTINGS: StripDesignSettings = {
   columns: 4,
   density: 'normal',
   colors: { ...DEFAULT_STRIP_COLORS },
+  facingPages: true,
+  allowPosterSpreads: true,
   headingFont: { family: 'PT Sans', style: 'Bold' },
   bodyFont: { family: 'PT Sans', style: 'Regular' },
   metrics: Object.fromEntries(
@@ -130,7 +136,7 @@ export function applyStripDesignSettings(
       ...base.page,
       width: page.width,
       height: page.height,
-      facingPages: false,
+      facingPages: settings.facingPages,
     },
     margins: {
       top: marginPt,
@@ -154,6 +160,7 @@ export function applyStripDesignSettings(
       ...base.rules,
       minBodySize: Math.min(bodySize, base.rules.minBodySize),
       maxBodySize: Math.max(bodySize, base.rules.maxBodySize),
+      maxPosterSpreadsInARow: settings.allowPosterSpreads ? base.rules.maxPosterSpreadsInARow : 0,
     },
   };
 }

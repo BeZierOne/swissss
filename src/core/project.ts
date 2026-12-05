@@ -3,6 +3,7 @@ import { SCHEMA_VERSION, createId } from './schema';
 import { materialsToChapter, parsePlainText } from './content';
 import { createSwissEditorialDesign } from '../presets/swiss-editorial';
 import { generateEditorialVariants, type GeneratePageResult } from './candidates';
+import { composeBookVariants, type ComposeBookResult } from './book-compose';
 import type { TextMeasurer } from './typography';
 import { createHeuristicMeasurer } from './typography';
 
@@ -45,14 +46,17 @@ export function buildProjectFromMaterials(
       assetMap.set(image.id, {
         id: image.id,
         kind: 'image',
-        name: image.name,
         width: image.width,
         height: image.height,
+        name: image.name,
         sourceRef: image.sourceRef,
         dataUrl: image.dataUrl,
       });
     }
   }
+
+  // Синтетические блоки для авто-folio / колонтитула (рендер ищет contentId)
+  ensureChromeBlocks(chapter);
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -66,6 +70,20 @@ export function buildProjectFromMaterials(
   };
 }
 
+function ensureChromeBlocks(chapter: ReturnType<typeof materialsToChapter>): void {
+  if (!chapter.blocks.some((b) => b.role === 'runningHeader')) {
+    chapter.blocks.push({
+      id: `__running_${chapter.id}`,
+      role: 'runningHeader',
+      text: chapter.title,
+      priority: 10,
+      chapterId: chapter.id,
+      order: -2,
+    });
+  }
+}
+
+/** Однополосные варианты (этап 2, совместимость). */
 export async function composeFirstPageVariants(
   project: BookProject,
   options?: {
@@ -83,6 +101,75 @@ export async function composeFirstPageVariants(
     variantCount: options?.variantCount ?? 4,
     measurer: options?.measurer ?? createHeuristicMeasurer(),
   });
+
+  const next: BookProject = {
+    ...project,
+    versions: result.versions,
+    activeVersionId: result.versions[0]?.id,
+  };
+  return { ...result, project: next };
+}
+
+/** Многостраничные варианты книги (этап 3). */
+export async function composeBookProjectVariants(
+  project: BookProject,
+  options?: {
+    seed?: number;
+    variantCount?: number;
+    measurer?: TextMeasurer;
+    preferPoster?: boolean;
+    maxPages?: number;
+  },
+): Promise<ComposeBookResult & { project: BookProject }> {
+  if (!project.chapters.length) {
+    return { versions: [], warnings: ['Нет главы'], project };
+  }
+
+  // Гарантируем chrome-блоки во всех главах
+  for (const chapter of project.chapters) ensureChromeBlocks(chapter);
+
+  const result = await composeBookVariants(project.design, project.chapters, project.assets, {
+    seed: options?.seed ?? 42,
+    variantCount: options?.variantCount ?? 3,
+    measurer: options?.measurer ?? createHeuristicMeasurer(),
+    preferPoster: options?.preferPoster ?? project.design.rules.maxPosterSpreadsInARow > 0,
+    maxPages: options?.maxPages ?? 80,
+  });
+
+  // Добавляем folio-заглушки в главы для рендера авто-номеров
+  const folioIds = new Set<string>();
+  for (const version of result.versions) {
+    for (const page of version.pages) {
+      for (const block of page.blocks) {
+        if (block.styleId === 'folio' && block.contentId.startsWith('__folio_')) {
+          folioIds.add(block.contentId);
+        }
+        if (
+          block.styleId === 'runningHeader' &&
+          block.contentId.startsWith('__running_')
+        ) {
+          folioIds.add(block.contentId);
+        }
+      }
+    }
+  }
+  const chapter = project.chapters[0];
+  if (chapter) {
+    for (const id of folioIds) {
+      if (chapter.blocks.some((b) => b.id === id)) continue;
+      if (id.startsWith('__folio_')) {
+        const num = id.replace('__folio_', '');
+        chapter.blocks.push({
+          id,
+          role: 'folio',
+          text: num,
+          priority: 5,
+          chapterId: chapter.id,
+          order: -1,
+        });
+      }
+    }
+  }
 
   const next: BookProject = {
     ...project,

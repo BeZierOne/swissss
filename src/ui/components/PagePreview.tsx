@@ -52,7 +52,13 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
           );
         }
 
-        const full = content?.text ?? '';
+        const full =
+          content?.text ??
+          (block.styleId === 'folio' && page.folioNumber != null
+            ? String(page.folioNumber)
+            : block.styleId === 'runningHeader'
+              ? page.chapterTitle ?? project.title
+              : '');
         const text = block.textRange ? full.slice(block.textRange[0], block.textRange[1]) : full;
         const style = block.styleId ? project.design.typeStyles[block.styleId] : undefined;
         const size = style?.size ?? 10;
