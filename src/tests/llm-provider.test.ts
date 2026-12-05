@@ -102,7 +102,7 @@ describe('gigachat provider guards', () => {
         allowSend: true,
         credentials: 'dGVzdA==',
         transport: 'proxy',
-        proxyBaseUrl: 'http://127.0.0.1:8787',
+        proxyBaseUrl: 'http://localhost:8787',
       },
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });

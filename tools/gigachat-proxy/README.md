@@ -12,14 +12,15 @@
 
 ```bash
 node tools/gigachat-proxy/server.mjs
+# или: npm run gigachat-proxy
 ```
 
-По умолчанию: `http://127.0.0.1:8787`.
+По умолчанию плагин ходит на **`http://localhost:8787`** (так же в `manifest.json` → `devAllowedDomains`). Сервер bind’ится на `127.0.0.1` (переопределение: `HOST=`).
 
 Проверка:
 
 ```bash
-curl http://127.0.0.1:8787/health
+curl http://localhost:8787/health
 ```
 
 ## Эндпоинты
@@ -44,6 +45,14 @@ curl http://127.0.0.1:8787/health
 
 Ключ в репозиторий не кладётся. В плагине он хранится в `figma.clientStorage`.
 
+## CORS
+
+Прокси отвечает на preflight (`OPTIONS`) и обычные запросы:
+
+- `Access-Control-Allow-Origin: *` при `Origin: null` / без Origin (Figma iframe);
+- отражение `http://localhost` / `http://127.0.0.1` при таких Origin;
+- `Access-Control-Allow-Private-Network: true` (Chrome PNA к loopback).
+
 ## Сертификаты
 
 В `certs/` лежат публичные PEM НУЦ Минцифры (не секреты). Прокси склеивает их и выставляет `NODE_EXTRA_CA_CERTS`.
@@ -59,7 +68,7 @@ curl -fsSL "https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt" -o 
 
 ## Безопасность
 
-- Слушает только `127.0.0.1`.
+- Слушает только `127.0.0.1` (или `HOST`).
 - Не публикуйте порт наружу.
 - Текст и скриншоты, ушедшие через прокси, всё равно попадают в облако GigaChat — в плагине нужен явный opt-in.
 
@@ -68,3 +77,4 @@ curl -fsSL "https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt" -o 
 - Без ключа заказчика реальный вызов API здесь не проверяется.
 - Прямой `transport: direct` из iframe, скорее всего, не заработает (CORS/TLS) — оставлен как эксперимент.
 - Миграция URL: целевой `https://api.giga.chat`; старый `gigachat.devices.sberbank.ru` отключают с 25.12.2026.
+- В манифесте Figma `http://127.0.0.1` в `allowedDomains` **невалиден**; используйте `devAllowedDomains: ["http://localhost:8787"]`.

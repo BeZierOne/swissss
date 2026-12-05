@@ -48,8 +48,8 @@ shadcn/ui + Tailwind + Radix, без CDN. Язык: русский. Три ша�
 
 - Слой провайдера `src/core/llm` (интерфейс, GigaChat, Mock), строгий JSON + zod, таймауты, лимит текста, без секретов в git.
 - Ключ и opt-in «Разрешить отправку» → `figma.clientStorage` (по умолчанию выкл.).
-- Локальный прокси `tools/gigachat-proxy` (CORS `*`, CA в `certs/`, loopback 127.0.0.1:8787).
-- Manifest: минимальные `allowedDomains` + `reasoning` + `devAllowedDomains` для localhost.
+- Локальный прокси `tools/gigachat-proxy` (CORS для Origin `null` + `Access-Control-Allow-Private-Network`, CA в `certs/`, bind `127.0.0.1`, URL `http://localhost:8787`).
+- Manifest: `allowedDomains` только https GigaChat; loopback — в `devAllowedDomains` (`http://localhost:8787`, без `127.0.0.1`).
 - UI: Разметить / Проверить / Оценить; предложение разметки принять|отклонить; LLM-score только как soft-hint сортировки.
 
 ### Freemium PERS (доки + live `/balance`)

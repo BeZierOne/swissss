@@ -97,10 +97,10 @@ npm test
 
 ```bash
 npm run gigachat-proxy
-# = node tools/gigachat-proxy/server.mjs  →  http://127.0.0.1:8787
+# = node tools/gigachat-proxy/server.mjs  →  http://localhost:8787
 ```
 
-В настройках плагина транспорт **«Локальный прокси»** (по умолчанию). Подробности: `tools/gigachat-proxy/README.md`.
+В `manifest.json` loopback указан в `devAllowedDomains` как `http://localhost:8787` (Figma не принимает `http://127.0.0.1` в `allowedDomains`). В настройках плагина транспорт **«Локальный прокси»**, URL по умолчанию `http://localhost:8787`. Подробности: `tools/gigachat-proxy/README.md`.
 
 ### Функции UI
 
