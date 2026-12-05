@@ -72,7 +72,13 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
                 overflow: 'hidden',
                 height: '100%',
                 textAlign: style?.align === 'justify' ? 'justify' : style?.align ?? 'left',
-                fontWeight: block.styleId === 'heading' ? 600 : 400,
+                fontWeight:
+                  block.styleId === 'heading' || block.styleId === 'fact'
+                    ? 600
+                    : block.styleId === 'subheading' || block.styleId === 'lead'
+                      ? 500
+                      : 400,
+                fontStyle: block.styleId === 'quote' ? 'italic' : 'normal',
               }}
             >
               {text}

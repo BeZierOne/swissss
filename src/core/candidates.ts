@@ -6,7 +6,9 @@ import type {
   LayoutBlock,
   LayoutVersion,
   PageLayout,
+  Rect,
   ScoreBreakdown,
+  TypeStyle,
 } from './schema';
 import { createId } from './schema';
 import { buildGridGeometry, spanRect, type GridGeometry } from './grid';
@@ -107,9 +109,18 @@ export async function generateEditorialVariants(
   const warnings: string[] = [];
 
   const heading = chapter.blocks.find((b) => b.role === 'heading');
+  const kicker = chapter.blocks.find((b) => b.role === 'kicker');
+  const subheading = chapter.blocks.find((b) => b.role === 'subheading');
+  const lead = chapter.blocks.find((b) => b.role === 'lead');
   const body = chapter.blocks.find((b) => b.role === 'body') ?? mergeBody(chapter.blocks);
   const images = chapter.blocks.filter((b) => b.role === 'image');
   const captions = chapter.blocks.filter((b) => b.role === 'caption');
+  const facts = chapter.blocks.filter((b) => b.role === 'fact' && b.text?.trim());
+  const quotes = chapter.blocks.filter((b) => b.role === 'quote' && b.text?.trim());
+  const footnotes = chapter.blocks.filter((b) => b.role === 'footnote' && b.text?.trim());
+  const credits = chapter.blocks.filter((b) => b.role === 'credit' && b.text?.trim());
+  const runningHeader = chapter.blocks.find((b) => b.role === 'runningHeader');
+  const folio = chapter.blocks.find((b) => b.role === 'folio');
 
   if (!heading?.text || !body?.text || images.length === 0) {
     return {
@@ -127,9 +138,6 @@ export async function generateEditorialVariants(
 
   for (const grid of gridOrder) {
     const geometry = buildGridGeometry(design, grid, 'single');
-    if (geometry.spec.columns < 4) {
-      // Масштабируем паттерны 4-колоночные на фактическую сетку
-    }
     for (const pattern of patternOrder) {
       if (attempts >= maxCandidates) break;
       const adapted = adaptPattern(pattern, geometry.spec.columns, geometry.spec.rows);
@@ -143,9 +151,18 @@ export async function generateEditorialVariants(
           geometry,
           pattern: adapted,
           heading,
+          kicker,
+          subheading,
+          lead,
           body,
           imageBlock,
           caption: captions.find((c) => c.linkedTo === imageBlock.id),
+          facts,
+          quotes,
+          footnotes,
+          credits,
+          runningHeader,
+          folio,
           assets,
           measurer: options.measurer,
           pageIndex: scored.length,
@@ -221,9 +238,18 @@ async function tryBuildPage(input: {
   geometry: GridGeometry;
   pattern: Pattern;
   heading: ContentBlock;
+  kicker?: ContentBlock;
+  subheading?: ContentBlock;
+  lead?: ContentBlock;
   body: ContentBlock;
   imageBlock: ContentBlock;
   caption?: ContentBlock;
+  facts: ContentBlock[];
+  quotes: ContentBlock[];
+  footnotes: ContentBlock[];
+  credits: ContentBlock[];
+  runningHeader?: ContentBlock;
+  folio?: ContentBlock;
   assets: Asset[];
   measurer: TextMeasurer;
   pageIndex: number;
@@ -232,11 +258,68 @@ async function tryBuildPage(input: {
   const pageId = createId('page');
   const blocks: LayoutBlock[] = [];
   const warnings: string[] = [];
+  const box = geometry.contentBox;
 
   const headingStyle = design.typeStyles.heading;
   const bodyStyle = design.typeStyles.body;
   const captionStyle = design.typeStyles.caption;
   if (!headingStyle || !bodyStyle || !captionStyle) return null;
+
+  let workTop = box.y;
+  let workBottom = box.y + box.h;
+
+  // Колонтитул сверху рабочей области
+  if (input.runningHeader?.text) {
+    const style = design.typeStyles.runningHeader ?? captionStyle;
+    const placed = await placeTextBlock({
+      content: input.runningHeader,
+      styleId: 'runningHeader',
+      style,
+      rect: { x: box.x, y: workTop, w: box.w, h: style.lineHeight * 1.5 },
+      pageId,
+      measurer: input.measurer,
+      blocks,
+    });
+    if (placed) workTop = placed.y + placed.h + 6;
+  }
+
+  // Folio + сноски снизу
+  if (input.folio?.text) {
+    const style = design.typeStyles.folio ?? captionStyle;
+    const h = style.lineHeight * 1.2;
+    const placed = await placeTextBlock({
+      content: input.folio,
+      styleId: 'folio',
+      style,
+      rect: { x: box.x, y: workBottom - h, w: box.w, h },
+      pageId,
+      measurer: input.measurer,
+      blocks,
+    });
+    if (placed) workBottom = placed.y - 6;
+  }
+
+  if (input.footnotes.length) {
+    const style = design.typeStyles.footnote ?? captionStyle;
+    const joined = input.footnotes.map((f) => f.text ?? '').filter(Boolean).join('\n');
+    const first = input.footnotes[0];
+    const estH = Math.min(workBottom - workTop, style.lineHeight * Math.min(6, input.footnotes.length + 1));
+    if (estH >= style.lineHeight && first) {
+      const footnoteBlock: ContentBlock = { ...first, text: joined };
+      const placed = await placeTextBlock({
+        content: footnoteBlock,
+        styleId: 'footnote',
+        style,
+        rect: { x: box.x, y: workBottom - estH, w: box.w, h: estH },
+        pageId,
+        measurer: input.measurer,
+        blocks,
+      });
+      if (placed) workBottom = placed.y - 8;
+    }
+  }
+
+  if (workBottom - workTop < bodyStyle.lineHeight * 6) return null;
 
   const headingRect = spanRect(
     geometry,
@@ -245,19 +328,41 @@ async function tryBuildPage(input: {
     pattern.headingRows[0],
     pattern.headingRows[1],
   );
-  const headingText = input.heading.text ?? '';
-  const headingMeasure = await input.measurer([
-    { id: 'h', text: headingText, width: headingRect.w, style: headingStyle },
-  ]);
-  const headingHeight = Math.min(headingRect.h, Math.max(headingStyle.lineHeight, headingMeasure[0].height));
-  blocks.push({
-    id: createId('lb'),
-    contentId: input.heading.id,
-    pageId,
-    rect: { ...headingRect, h: headingHeight },
-    styleId: 'heading',
-    textRange: [0, headingText.length],
-  });
+  const headingArea = {
+    x: headingRect.x,
+    y: Math.max(headingRect.y, workTop),
+    w: headingRect.w,
+    h: Math.min(headingRect.y + headingRect.h, workBottom) - Math.max(headingRect.y, workTop),
+  };
+  if (headingArea.h < headingStyle.lineHeight) return null;
+
+  let cursorY = headingArea.y;
+
+  const stackRoles: Array<{ block?: ContentBlock; styleId: string }> = [
+    { block: input.kicker, styleId: 'kicker' },
+    { block: input.heading, styleId: 'heading' },
+    { block: input.subheading, styleId: 'subheading' },
+    { block: input.lead, styleId: 'lead' },
+  ];
+
+  for (const { block, styleId } of stackRoles) {
+    if (!block?.text) continue;
+    const style = design.typeStyles[styleId] ?? (styleId === 'heading' ? headingStyle : bodyStyle);
+    const available = headingArea.y + headingArea.h - cursorY;
+    if (available < style.lineHeight) break;
+    const placed = await placeTextBlock({
+      content: block,
+      styleId,
+      style,
+      rect: { x: headingArea.x, y: cursorY, w: headingArea.w, h: available },
+      pageId,
+      measurer: input.measurer,
+      blocks,
+    });
+    if (placed) cursorY = placed.y + placed.h + 4;
+  }
+
+  let headingStackBottom = cursorY;
 
   let imageRect = spanRect(
     geometry,
@@ -266,11 +371,13 @@ async function tryBuildPage(input: {
     pattern.imageRows[0],
     pattern.imageRows[1],
   );
+  imageRect = clampRectToWork(imageRect, workTop, workBottom);
+  if (imageRect.h < 40) return null;
 
   const asset = input.assets.find((a) => a.id === input.imageBlock.assetId || a.id === input.imageBlock.id);
   const crop = fitImageCrop(asset, imageRect);
 
-  let captionRect: { x: number; y: number; w: number; h: number } | null = null;
+  let captionRect: Rect | null = null;
   if (input.caption?.text && pattern.captionUnderImage) {
     const capH = captionStyle.lineHeight * 2;
     if (imageRect.h > capH + 24) {
@@ -294,14 +401,33 @@ async function tryBuildPage(input: {
   });
 
   if (captionRect && input.caption?.text) {
-    blocks.push({
-      id: createId('lb'),
-      contentId: input.caption.id,
-      pageId,
-      rect: captionRect,
+    await placeTextBlock({
+      content: input.caption,
       styleId: 'caption',
-      textRange: [0, input.caption.text.length],
+      style: captionStyle,
+      rect: captionRect,
+      pageId,
+      measurer: input.measurer,
+      blocks,
     });
+  }
+
+  // Кредит под подписью / фото
+  const credit = input.credits[0];
+  if (credit?.text) {
+    const style = design.typeStyles.credit ?? captionStyle;
+    const y = (captionRect ? captionRect.y + captionRect.h + 2 : imageRect.y + imageRect.h + 2);
+    if (y + style.lineHeight < workBottom) {
+      await placeTextBlock({
+        content: credit,
+        styleId: 'credit',
+        style,
+        rect: { x: imageRect.x, y, w: imageRect.w, h: style.lineHeight * 1.5 },
+        pageId,
+        measurer: input.measurer,
+        blocks,
+      });
+    }
   }
 
   const bodyRect = spanRect(
@@ -311,29 +437,34 @@ async function tryBuildPage(input: {
     pattern.bodyRows[0],
     pattern.bodyRows[1],
   );
-  // Урезаем body, если пересекается с уже занятыми блоками по Y в той же зоне — упрощённо сдвигаем вниз от заголовка
-  const occupiedBottom = Math.max(
-    headingRect.y + headingHeight + 8,
-    bodyRect.y,
-  );
+  const occupiedBottom = Math.max(headingStackBottom + 8, bodyRect.y, workTop);
   const adjustedBody = {
     x: bodyRect.x,
     y: Math.max(bodyRect.y, occupiedBottom),
     w: bodyRect.w,
-    h: bodyRect.y + bodyRect.h - Math.max(bodyRect.y, occupiedBottom),
+    h: Math.min(bodyRect.y + bodyRect.h, workBottom) - Math.max(bodyRect.y, occupiedBottom),
   };
   if (adjustedBody.h < bodyStyle.lineHeight * 3) return null;
 
-  // Избегаем пересечения с фото: если колонны пересекаются, сужаем текст
   const safeBody = avoidRect(adjustedBody, imageRect);
   if (!safeBody || safeBody.h < bodyStyle.lineHeight * 3 || safeBody.w < 80) return null;
+
+  // Резервируем место под фактоиды/цитаты внизу колонки текста
+  const insetExtras = [...input.facts.slice(0, 2), ...input.quotes.slice(0, 2)];
+  let bodyUsable = { ...safeBody };
+  if (insetExtras.length) {
+    const reserve = Math.min(safeBody.h * 0.28, 90);
+    if (safeBody.h - reserve >= bodyStyle.lineHeight * 3) {
+      bodyUsable = { ...safeBody, h: safeBody.h - reserve };
+    }
+  }
 
   const bodyText = input.body.text ?? '';
   const [start, end] = await fitTextRange(
     bodyText,
-    safeBody.w,
+    bodyUsable.w,
     bodyStyle,
-    safeBody.h,
+    bodyUsable.h,
     input.measurer,
   );
   if (end <= start) {
@@ -345,18 +476,50 @@ async function tryBuildPage(input: {
   }
 
   const measured = await input.measurer([
-    { id: 'body', text: bodyText.slice(start, end), width: safeBody.w, style: bodyStyle },
+    { id: 'body', text: bodyText.slice(start, end), width: bodyUsable.w, style: bodyStyle },
   ]);
+  const bodyPlaced: Rect = {
+    ...bodyUsable,
+    h: Math.min(bodyUsable.h, measured[0].height),
+  };
   blocks.push({
     id: createId('lb'),
     contentId: input.body.id,
     pageId,
-    rect: { ...safeBody, h: Math.min(safeBody.h, measured[0].height) },
+    rect: bodyPlaced,
     styleId: 'body',
     textRange: [start, end],
   });
 
-  // Финальная проверка пересечений с небольшим поджатием caption/body уже сделана validate снаружи
+  // Фактоиды и цитаты — в свободной зоне колонки под/рядом с текстом
+  let extraY = bodyPlaced.y + bodyPlaced.h + 8;
+  for (const extra of insetExtras) {
+    const styleId = extra.role === 'quote' ? 'quote' : 'fact';
+    const style = design.typeStyles[styleId] ?? bodyStyle;
+    const maxH = Math.min(style.lineHeight * 4, workBottom - extraY);
+    if (maxH < style.lineHeight) {
+      warnings.push(`Не хватило места для ${styleId}`);
+      continue;
+    }
+    let rect: Rect = { x: bodyUsable.x, y: extraY, w: bodyUsable.w, h: maxH };
+    const avoided = avoidRect(rect, imageRect);
+    if (avoided) rect = avoided;
+    if (rect.w < 60 || rect.h < style.lineHeight) {
+      warnings.push(`Не хватило места для ${styleId}`);
+      continue;
+    }
+    const placed = await placeTextBlock({
+      content: extra,
+      styleId,
+      style,
+      rect,
+      pageId,
+      measurer: input.measurer,
+      blocks,
+    });
+    if (placed) extraY = placed.y + placed.h + 8;
+  }
+
   return {
     id: pageId,
     pageType: 'editorial',
@@ -366,6 +529,42 @@ async function tryBuildPage(input: {
     blocks,
     warnings,
   };
+}
+
+async function placeTextBlock(args: {
+  content: ContentBlock;
+  styleId: string;
+  style: TypeStyle;
+  rect: Rect;
+  pageId: string;
+  measurer: TextMeasurer;
+  blocks: LayoutBlock[];
+}): Promise<Rect | null> {
+  const text = args.content.text ?? '';
+  if (!text.trim()) return null;
+  const measure = await args.measurer([
+    { id: args.styleId, text, width: args.rect.w, style: args.style },
+  ]);
+  const height = Math.min(
+    args.rect.h,
+    Math.max(args.style.lineHeight, measure[0]?.height ?? args.style.lineHeight),
+  );
+  const rect = { ...args.rect, h: height };
+  args.blocks.push({
+    id: createId('lb'),
+    contentId: args.content.id,
+    pageId: args.pageId,
+    rect,
+    styleId: args.styleId,
+    textRange: [0, text.length],
+  });
+  return rect;
+}
+
+function clampRectToWork(rect: Rect, workTop: number, workBottom: number): Rect {
+  const y = Math.max(rect.y, workTop);
+  const bottom = Math.min(rect.y + rect.h, workBottom);
+  return { ...rect, y, h: Math.max(0, bottom - y) };
 }
 
 function fitImageCrop(
@@ -393,16 +592,13 @@ function avoidRect(
   const overlapY = !(body.y + body.h <= image.y || image.y + image.h <= body.y);
   if (!overlapX || !overlapY) return body;
 
-  // Оставляем часть слева от фото
   if (image.x > body.x + 40) {
     return { x: body.x, y: body.y, w: image.x - body.x - 8, h: body.h };
   }
-  // Или справа
   const rightX = image.x + image.w + 8;
   if (rightX < body.x + body.w - 40) {
     return { x: rightX, y: body.y, w: body.x + body.w - rightX, h: body.h };
   }
-  // Или под фото
   const belowY = image.y + image.h + 8;
   if (belowY < body.y + body.h - 40) {
     return { x: body.x, y: belowY, w: body.w, h: body.y + body.h - belowY };
@@ -419,7 +615,6 @@ function diversify(
     if (selected.length >= count) break;
     const tooClose = selected.some((s) => layoutDistance(s.page, item.page) < 0.35);
     if (tooClose) continue;
-    // также отсекаем идентичные сигнатуры
     const sig = geometrySignature(item.page);
     if (selected.some((s) => geometrySignature(s.page) === sig)) continue;
     selected.push(item);

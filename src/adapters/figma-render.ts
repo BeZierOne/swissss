@@ -1,6 +1,7 @@
 /// <reference types="@figma/plugin-typings" />
 import type { BookProject, LayoutVersion, PageLayout, ValidationReport } from '../core/schema';
 import { contentBoxForPage } from '../core/grid';
+import { ROLE_LAYER_PREFIX_RU } from '../core/roles';
 import { ptToFigmaUnits } from '../core/units';
 import { validatePageLayout } from '../core/validation';
 import { base64ToBytes, bytesToBase64 } from './base64';
@@ -61,7 +62,7 @@ async function createPageFrame(
     if (block.styleId === 'image' || content?.role === 'image') {
       const asset = project.assets.find((a) => a.id === content?.assetId || a.id === block.contentId);
       const rect = figma.createRectangle();
-      rect.name = `image · ${asset?.name ?? block.contentId}`;
+      rect.name = `${ROLE_LAYER_PREFIX_RU.image} · ${asset?.name ?? block.contentId}`;
       rect.x = ptToFigmaUnits(block.rect.x);
       rect.y = ptToFigmaUnits(block.rect.y);
       rect.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
@@ -100,7 +101,14 @@ async function createPageFrame(
       textNode.textAutoResize = 'NONE';
       textNode.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
     }
-    textNode.name = `${block.styleId ?? 'text'} · ${content?.role ?? 'block'}`;
+    {
+      const role = content?.role ?? block.styleId ?? 'body';
+      const prefix =
+        role in ROLE_LAYER_PREFIX_RU
+          ? ROLE_LAYER_PREFIX_RU[role as keyof typeof ROLE_LAYER_PREFIX_RU]
+          : role;
+      textNode.name = `${prefix} · ${content?.text?.slice(0, 24) || block.contentId}`;
+    }
     writeNodeMeta(textNode, 'blockId', block.id);
     frame.appendChild(textNode);
   }
