@@ -65,7 +65,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ScrollArea } from '@/components/ui/scroll-area';
+import { PanelScroll } from '@/components/PanelScroll';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { FontPicker } from '@/components/FontPicker';
@@ -529,8 +529,8 @@ export function App() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex items-start justify-between gap-3 border-b border-border px-3 py-3">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
+      <header className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-3 py-3">
         <div className="min-w-0 space-y-1">
           <h1 className="truncate text-base font-semibold tracking-tight">Швейцар</h1>
           <p className="text-2xs text-muted-foreground">Книга · развороты · главы</p>
@@ -538,12 +538,13 @@ export function App() {
         <Badge variant={pluginOnline ? 'default' : 'muted'}>{pluginOnline ? 'online' : 'offline'}</Badge>
       </header>
 
-      <StepNav step={step} onChange={setStep} unlockedThrough={unlockedThrough} />
+      <div className="shrink-0">
+        <StepNav step={step} onChange={setStep} unlockedThrough={unlockedThrough} />
+      </div>
 
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {step === 1 && (
-          <ScrollArea className="h-full">
-            <div className="space-y-4 px-3 py-3">
+          <PanelScroll contentClassName="space-y-4">
               <Hint>
                 Выберите формат и кегль. Сетку и композицию программа подберёт сама по составу
                 материалов (текст, фото, врезки). При желании сетку можно зафиксировать в
@@ -787,13 +788,11 @@ export function App() {
                   <ChevronRight />
                 </Button>
               </div>
-            </div>
-          </ScrollArea>
+          </PanelScroll>
         )}
 
         {step === 2 && (
-          <ScrollArea className="h-full">
-            <div className="space-y-4 px-3 py-3">
+          <PanelScroll contentClassName="space-y-4">
               <Hint>
                 Содержимое делится на смысловые блоки: заголовок (+ рубрика/подзаголовок/лид) и текст
                 (+ врезки и фото блока). Можно добавить несколько блоков и менять их порядок.
@@ -953,12 +952,11 @@ export function App() {
                   Сверстать книгу
                 </Button>
               </div>
-            </div>
-          </ScrollArea>
+          </PanelScroll>
         )}
 
         {step === 3 && (
-          <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
+          <PanelScroll contentClassName="flex flex-col gap-3">
             <Hint>
               Варианты книги с разворотами. Экспорт создаёт именованные полосы и группы разворотов в
               Figma.
@@ -1022,29 +1020,8 @@ export function App() {
                   </ul>
                 )}
 
-                <LlmPanel
-                  llmSettings={llmSettings}
-                  onSettingsChange={setLlmSettings}
-                  onPersistSettings={persistLlmSettings}
-                  draft={draft}
-                  onApplyMarkup={(next) => {
-                    setDraft(next);
-                    setStep(2);
-                  }}
-                  activeVersion={activeVersion}
-                  activePage={activePage}
-                  pageSummaries={pageSummaries}
-                  figmaPreview={figmaPreview}
-                  onLlmScore={(versionId, score) =>
-                    setLlmScores((prev) => ({ ...prev, [versionId]: score }))
-                  }
-                  busy={busy}
-                  setBusy={setBusy}
-                  setStatus={setStatus}
-                  pluginOnline={pluginOnline}
-                />
-
-                <div className="grid min-h-0 flex-1 grid-cols-2 gap-2 overflow-auto">
+                {/* Сетка и превью выше GigaChat — иначе высокий блок LLM выталкивает превью под футер */}
+                <div className="grid grid-cols-2 gap-2">
                   {sortedVersions.map((version) => {
                     const spread = version.spreads[0];
                     const selected = version.id === activeVersion?.id;
@@ -1152,7 +1129,7 @@ export function App() {
                       spread={activeSpread}
                       pages={activeVersion.pages}
                       showGrid={settings.showGridOverlay}
-                      className="mx-auto max-h-44 w-full bg-white"
+                      className="mx-auto aspect-[3/2] max-h-48 w-full bg-white"
                     />
                     {figmaPreview && (
                       <img
@@ -1163,17 +1140,42 @@ export function App() {
                     )}
                   </div>
                 )}
+
+                <LlmPanel
+                  compact
+                  llmSettings={llmSettings}
+                  onSettingsChange={setLlmSettings}
+                  onPersistSettings={persistLlmSettings}
+                  draft={draft}
+                  onApplyMarkup={(next) => {
+                    setDraft(next);
+                    setStep(2);
+                  }}
+                  activeVersion={activeVersion}
+                  activePage={activePage}
+                  pageSummaries={pageSummaries}
+                  figmaPreview={figmaPreview}
+                  onLlmScore={(versionId, score) =>
+                    setLlmScores((prev) => ({ ...prev, [versionId]: score }))
+                  }
+                  busy={busy}
+                  setBusy={setBusy}
+                  setStatus={setStatus}
+                  pluginOnline={pluginOnline}
+                />
               </>
             )}
             <Button variant="outline" onClick={() => setStep(2)}>
               <ChevronLeft />
               Материалы
             </Button>
-          </div>
+          </PanelScroll>
         )}
-      </div>
+      </main>
 
-      <footer className="border-t border-border px-3 py-2 text-2xs text-muted-foreground">{status}</footer>
+      <footer className="shrink-0 border-t border-border bg-background px-3 py-2 text-2xs text-muted-foreground">
+        {status}
+      </footer>
     </div>
   );
 }

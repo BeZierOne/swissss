@@ -7,7 +7,7 @@ import { loadLlmSettings, saveLlmSettings } from '../adapters/llm-settings';
 import { loadProject, saveProject } from '../adapters/storage';
 import type { PluginRequest, PluginResponse } from '../shared/messages';
 
-figma.showUI(__html__, { width: 440, height: 780, themeColors: true });
+figma.showUI(__html__, { width: 440, height: 820, themeColors: true });
 
 figma.ui.onmessage = async (raw: PluginRequest) => {
   try {

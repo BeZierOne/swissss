@@ -43,6 +43,8 @@ type Props = {
   setBusy: (v: boolean) => void;
   setStatus: (s: string) => void;
   pluginOnline: boolean;
+  /** На шаге вариантов — без большого textarea разметки в первом экране */
+  compact?: boolean;
 };
 
 export function LlmPanel(props: Props) {
@@ -337,37 +339,80 @@ export function LlmPanel(props: Props) {
         </div>
       )}
 
-      <div className="space-y-2">
-        <Label className="text-2xs">Сплошной текст для разметки (опционально)</Label>
-        <Textarea
-          value={rawForMarkup}
-          onChange={(e) => setRawForMarkup(e.target.value)}
-          placeholder="Вставьте сырой текст… Если пусто — возьмём заголовки и тела текущих блоков."
-          rows={3}
-        />
-      </div>
+      {props.compact ? (
+        <details className="rounded-md border border-dashed border-border px-2 py-1.5">
+          <summary className="cursor-pointer text-2xs font-medium text-muted-foreground">
+            Разметка / проверка текста
+          </summary>
+          <div className="mt-2 space-y-2">
+            <Label className="text-2xs">Сплошной текст для разметки (опционально)</Label>
+            <Textarea
+              value={rawForMarkup}
+              onChange={(e) => setRawForMarkup(e.target.value)}
+              placeholder="Вставьте сырой текст… Если пусто — возьмём заголовки и тела текущих блоков."
+              rows={2}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void runMarkup()}
+              >
+                {props.busy ? <Loader2 className="animate-spin" /> : <Sparkles />}
+                Разметить
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void runCheck()}
+              >
+                {props.busy ? <Loader2 className="animate-spin" /> : <ClipboardCheck />}
+                Проверить
+              </Button>
+            </div>
+          </div>
+        </details>
+      ) : (
+        <div className="space-y-2">
+          <Label className="text-2xs">Сплошной текст для разметки (опционально)</Label>
+          <Textarea
+            value={rawForMarkup}
+            onChange={(e) => setRawForMarkup(e.target.value)}
+            placeholder="Вставьте сырой текст… Если пусто — возьмём заголовки и тела текущих блоков."
+            rows={3}
+          />
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          type="button"
-          disabled={props.busy}
-          onClick={() => void runMarkup()}
-        >
-          {props.busy ? <Loader2 className="animate-spin" /> : <Sparkles />}
-          Разметить контент
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          type="button"
-          disabled={props.busy}
-          onClick={() => void runCheck()}
-        >
-          {props.busy ? <Loader2 className="animate-spin" /> : <ClipboardCheck />}
-          Проверить контент
-        </Button>
+        {!props.compact && (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              disabled={props.busy}
+              onClick={() => void runMarkup()}
+            >
+              {props.busy ? <Loader2 className="animate-spin" /> : <Sparkles />}
+              Разметить контент
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              disabled={props.busy}
+              onClick={() => void runCheck()}
+            >
+              {props.busy ? <Loader2 className="animate-spin" /> : <ClipboardCheck />}
+              Проверить контент
+            </Button>
+          </>
+        )}
         <Button
           variant="secondary"
           size="sm"
@@ -385,7 +430,7 @@ export function LlmPanel(props: Props) {
           <p className="text-xs font-medium">
             Предложение разметки · {proposal.sections.length} блок(ов)
           </p>
-          <ul className="max-h-28 space-y-1 overflow-auto text-2xs text-muted-foreground">
+          <ul className="max-h-28 space-y-1 overflow-auto overscroll-contain text-2xs text-muted-foreground">
             {proposal.sections.map((s, i) => (
               <li key={`${s.title}-${i}`}>
                 <span className="font-medium text-foreground">{s.title}</span>
@@ -409,7 +454,7 @@ export function LlmPanel(props: Props) {
       {check && (
         <ResultBox title={`Проверка · ${check.issues.length}`}>
           {check.summary && <p className="mb-1 text-2xs">{check.summary}</p>}
-          <ul className="max-h-36 space-y-1 overflow-auto text-2xs">
+          <ul className="max-h-36 space-y-1 overflow-auto overscroll-contain text-2xs">
             {check.issues.map((issue, i) => (
               <li key={`${issue.code}-${i}`}>
                 <span className="font-medium">[{issue.severity}]</span> {issue.message}
@@ -427,7 +472,7 @@ export function LlmPanel(props: Props) {
       {critique && (
         <ResultBox title={`Критика · ${critique.score.toFixed(2)}`}>
           <p className="mb-1 text-2xs">{critique.summary}</p>
-          <ul className="max-h-36 space-y-1 overflow-auto text-2xs">
+          <ul className="max-h-36 space-y-1 overflow-auto overscroll-contain text-2xs">
             {critique.issues.map((issue, i) => (
               <li key={`${issue.category}-${i}`}>
                 <span className="font-medium">
