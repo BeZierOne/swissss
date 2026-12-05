@@ -3,6 +3,7 @@ import { listAvailableFontFamilies } from '../adapters/figma-fonts';
 import { importSelectionFromFigma } from '../adapters/figma-reference';
 import { createFigmaTextMeasurer } from '../adapters/figma-measure';
 import { exportPagePreviewPng, renderVersionToFigma } from '../adapters/figma-render';
+import { loadLlmSettings, saveLlmSettings } from '../adapters/llm-settings';
 import { loadProject, saveProject } from '../adapters/storage';
 import type { PluginRequest, PluginResponse } from '../shared/messages';
 
@@ -105,6 +106,15 @@ figma.ui.onmessage = async (raw: PluginRequest) => {
       case 'LOAD_PROJECT': {
         const project = await loadProject();
         respond({ type: 'LOAD_PROJECT_RESULT', requestId: raw.requestId, project });
+        break;
+      }
+      case 'SAVE_LLM_SETTINGS':
+        await saveLlmSettings(raw.settings);
+        respond({ type: 'SAVE_LLM_SETTINGS_RESULT', requestId: raw.requestId, ok: true });
+        break;
+      case 'LOAD_LLM_SETTINGS': {
+        const settings = await loadLlmSettings();
+        respond({ type: 'LOAD_LLM_SETTINGS_RESULT', requestId: raw.requestId, settings });
         break;
       }
       default:

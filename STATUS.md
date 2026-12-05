@@ -4,54 +4,32 @@
 
 shadcn/ui + Tailwind + Radix, без CDN. Язык: русский. Три шага: формат → материалы → варианты.
 
-## Этапы 1–2 и UX полосы
+## Этапы 1–3 и UX / сетки
 
-Выполнены (PR #1–#6). Сборка Windows-совместима (`scripts/clean.mjs`).
+Выполнены (PR #1–#6 и ветки сеток). Сборка Windows-совместима (`scripts/clean.mjs`).
 
-## Этап 3 — многостраничность
+## GigaChat — опциональный LLM
 
-**Статус:** выполнен по ядру и UI (ветка `cursor/stage-3-multipage-spreads-6ce1`).  
-Ручная проверка полного сценария в Figma Desktop — у заказчика.
+**Статус:** реализовано в коде (ветка `cursor/gigachat-content-llm-bf16`).  
+Реальный вызов API **не проверен** в этой среде (нет ключа заказчика). Есть mock/dry-run.
 
-### Сделано
+### Исследование API
 
-- **Пагинация:** длинный текст и несколько смысловых блоков уходят на несколько полос
-- **Развороты:** `facingPages`, зеркальные inner/outer поля
-- **Плакатные развороты**, колонтитул и folio
-- Тесты: pagination, spreads, book-compose; `npm test` / `typecheck` / `build` OK
+- OAuth: `POST https://ngw.devices.sberbank.ru:9443/api/v2/oauth`, header `Authorization: Basic <key>`, `RqUID`, scope `GIGACHAT_API_PERS` (или B2B/CORP). Токен ~30 мин.
+- Chat: `POST https://api.giga.chat/v1/chat/completions` (целевой URL; старый `gigachat.devices.sberbank.ru` отключают с 25.12.2026).
+- Файлы/картинки: `POST /v1/files` (`purpose=general`), далее `attachments: [fileId]` в messages. До 1 изображения на message, до 10 на запрос.
+- Structured output: `response_format: { type: "json_schema", schema, strict }`.
+- Модели: `GigaChat-2`, `GigaChat-2-Pro` (дефолт в плагине), `GigaChat-2-Max`, …
+- Сертификаты: цепочка **Russian Trusted CA (Минцифры)** — без корневого/sub CA TLS падает в Node/браузере без доверия.
+- **CORS / Figma iframe:** Origin `null` → прямой fetch из UI почти наверняка блокируется. SDK официально предупреждает про браузер.
 
-## Модульные сетки Бокмана
+### Решение
 
-**Статус:** выполнен (ветка `cursor/bockmann-modular-grids-5d4d`).
-
-### Почему старые сетки были плохими
-
-- Зазоры (8–14 pt) и высоты модулей **не были привязаны к базовой линии** (интерлиньяжу).
-- Поля задавались одним «мм» без канона пропорций; низ не гарантированно больше верха.
-- `distribute()` делил остаток поровну в float — без формулы Бокмана `N = k·m + (k−1)·g`.
-- UI выбирал только «число колонок», без осмысленных модульных пресетов и оверлея.
-
-### Что сделано
-
-- Движок `resolveModularGrid` на **geviert** (MIT): высота модуля и межряд = целые строки, каноны полей mb/golden, плюс Ван де Граф / Виллар локально.
-- Библиотека пресетов: **≥12 A4**, **≥8 квадрат** (+ A5 переиспользует A4-пресеты), русские названия и описания.
-- UI: галерея миниатюр, формат, кегль/интерлиньяж → baseline, оверлей сетки, опция layoutGrids при экспорте.
-- Тесты сходимости: сумма модулей+зазоров = рабочая область; высота модуля кратна baseline.
-- `npm test`, `typecheck`, `build` OK.
-
-### Как проверить в Figma Desktop
-
-1. `npm install && npm run build`
-2. Plugins → Development → Import plugin from manifest… → `manifest.json`
-3. Шаг 1: выбрать формат и пресет сетки; при желании поменять интерлиньяж — сетка пересчитается
-4. Шаг 2–3: сверстать → на превью видна сетка (чекбокс) → «Экспортировать в Figma» с layoutGrids
-
-### Перенесено / не в этом PR
-
-- Locks, история, словарь команд (этап 5)
-- Импорт референса PDF/фреймов (этап 4)
-- Полный composer geviert (programme/document) — не подключали: свой book-compose уже есть
-- Печатный спуск / PDF/X / CMYK — вне MVP
+- Слой провайдера `src/core/llm` (интерфейс, GigaChat, Mock), строгий JSON + zod, таймауты, лимит текста, без секретов в git.
+- Ключ и opt-in «Разрешить отправку» → `figma.clientStorage` (по умолчанию выкл.).
+- Локальный прокси `tools/gigachat-proxy` (CORS `*`, CA в `certs/`, loopback 127.0.0.1:8787).
+- Manifest: минимальные `allowedDomains` + `reasoning` + `devAllowedDomains` для localhost.
+- UI: Разметить / Проверить / Оценить; предложение разметки принять|отклонить; LLM-score только как soft-hint сортировки.
 
 ### Команды
 
@@ -60,4 +38,18 @@ npm install
 npm run build
 npm test
 npm run typecheck
+npm run gigachat-proxy
 ```
+
+### Проверка у заказчика
+
+1. Получить Authorization key в кабинете GigaChat.
+2. `npm run gigachat-proxy`
+3. В плагине включить согласие, вставить ключ, транспорт «прокси».
+4. Mock — без ключа; затем реальный вызов трёх кнопок.
+
+### Перенесено / не в этом PR
+
+- Импорт референса PDF/фреймов (этап 4)
+- Locks, история, словарь команд (этап 5)
+- Хостинг прокси не на loopback (не нужен для MVP)
