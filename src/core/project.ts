@@ -1,4 +1,4 @@
-import type { Asset, BookProject, ImportedMaterial, LayoutVersion } from './schema';
+import type { Asset, BookProject, DesignSystem, ImportedMaterial, LayoutVersion } from './schema';
 import { SCHEMA_VERSION, createId } from './schema';
 import { materialsToChapter, parsePlainText } from './content';
 import { createSwissEditorialDesign } from '../presets/swiss-editorial';
@@ -10,6 +10,7 @@ export function buildProjectFromMaterials(
   title: string,
   materials: ImportedMaterial[],
   assets: Asset[],
+  design?: DesignSystem,
 ): BookProject {
   const texts = materials.filter((m) => m.kind === 'text');
   const images = materials.filter((m) => m.kind === 'image');
@@ -57,7 +58,7 @@ export function buildProjectFromMaterials(
     schemaVersion: SCHEMA_VERSION,
     id: createId('book'),
     title,
-    design: createSwissEditorialDesign(),
+    design: design ?? createSwissEditorialDesign(),
     chapters: [chapter],
     assets: [...assetMap.values()],
     versions: [],

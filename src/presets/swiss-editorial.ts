@@ -30,6 +30,14 @@ export function createSwissEditorialDesign(): DesignSystem {
         tracking: -0.2,
         align: 'left',
       },
+      subheading: {
+        family: 'PT Sans',
+        style: 'Regular',
+        size: 12,
+        lineHeight: 16,
+        tracking: 0,
+        align: 'left',
+      },
       body: {
         family: 'PT Sans',
         style: 'Regular',

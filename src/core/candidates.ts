@@ -107,6 +107,7 @@ export async function generateEditorialVariants(
   const warnings: string[] = [];
 
   const heading = chapter.blocks.find((b) => b.role === 'heading');
+  const subheading = chapter.blocks.find((b) => b.role === 'subheading');
   const body = chapter.blocks.find((b) => b.role === 'body') ?? mergeBody(chapter.blocks);
   const images = chapter.blocks.filter((b) => b.role === 'image');
   const captions = chapter.blocks.filter((b) => b.role === 'caption');
@@ -143,6 +144,7 @@ export async function generateEditorialVariants(
           geometry,
           pattern: adapted,
           heading,
+          subheading,
           body,
           imageBlock,
           caption: captions.find((c) => c.linkedTo === imageBlock.id),
@@ -221,6 +223,7 @@ async function tryBuildPage(input: {
   geometry: GridGeometry;
   pattern: Pattern;
   heading: ContentBlock;
+  subheading?: ContentBlock;
   body: ContentBlock;
   imageBlock: ContentBlock;
   caption?: ContentBlock;
@@ -234,6 +237,7 @@ async function tryBuildPage(input: {
   const warnings: string[] = [];
 
   const headingStyle = design.typeStyles.heading;
+  const subheadingStyle = design.typeStyles.subheading ?? design.typeStyles.body;
   const bodyStyle = design.typeStyles.body;
   const captionStyle = design.typeStyles.caption;
   if (!headingStyle || !bodyStyle || !captionStyle) return null;
@@ -249,7 +253,10 @@ async function tryBuildPage(input: {
   const headingMeasure = await input.measurer([
     { id: 'h', text: headingText, width: headingRect.w, style: headingStyle },
   ]);
-  const headingHeight = Math.min(headingRect.h, Math.max(headingStyle.lineHeight, headingMeasure[0].height));
+  const headingHeight = Math.min(
+    headingRect.h,
+    Math.max(headingStyle.lineHeight, headingMeasure[0].height),
+  );
   blocks.push({
     id: createId('lb'),
     contentId: input.heading.id,
@@ -258,6 +265,33 @@ async function tryBuildPage(input: {
     styleId: 'heading',
     textRange: [0, headingText.length],
   });
+
+  let headingStackBottom = headingRect.y + headingHeight;
+  if (input.subheading?.text && subheadingStyle) {
+    const gap = 4;
+    const subText = input.subheading.text;
+    const availableH = Math.max(0, headingRect.y + headingRect.h - headingStackBottom - gap);
+    if (availableH >= subheadingStyle.lineHeight) {
+      const subMeasure = await input.measurer([
+        { id: 'sub', text: subText, width: headingRect.w, style: subheadingStyle },
+      ]);
+      const subH = Math.min(availableH, Math.max(subheadingStyle.lineHeight, subMeasure[0].height));
+      blocks.push({
+        id: createId('lb'),
+        contentId: input.subheading.id,
+        pageId,
+        rect: {
+          x: headingRect.x,
+          y: headingStackBottom + gap,
+          w: headingRect.w,
+          h: subH,
+        },
+        styleId: 'subheading',
+        textRange: [0, subText.length],
+      });
+      headingStackBottom += gap + subH;
+    }
+  }
 
   let imageRect = spanRect(
     geometry,
@@ -312,10 +346,7 @@ async function tryBuildPage(input: {
     pattern.bodyRows[1],
   );
   // Урезаем body, если пересекается с уже занятыми блоками по Y в той же зоне — упрощённо сдвигаем вниз от заголовка
-  const occupiedBottom = Math.max(
-    headingRect.y + headingHeight + 8,
-    bodyRect.y,
-  );
+  const occupiedBottom = Math.max(headingStackBottom + 8, bodyRect.y);
   const adjustedBody = {
     x: bodyRect.x,
     y: Math.max(bodyRect.y, occupiedBottom),

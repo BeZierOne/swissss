@@ -5,7 +5,7 @@ import { exportPagePreviewPng, renderVersionToFigma } from '../adapters/figma-re
 import { loadProject, saveProject } from '../adapters/storage';
 import type { PluginRequest, PluginResponse } from '../shared/messages';
 
-figma.showUI(__html__, { width: 380, height: 680, themeColors: true });
+figma.showUI(__html__, { width: 420, height: 740, themeColors: true });
 
 figma.ui.onmessage = async (raw: PluginRequest) => {
   try {
