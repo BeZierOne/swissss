@@ -18,14 +18,20 @@ import type { BookProject, LayoutVersion } from '@core/schema';
 import { createId } from '@core/schema';
 import {
   applyStripDesignSettings,
+  baselineFromSettings,
+  blueprintsForFormat,
   DEFAULT_STRIP_DESIGN_SETTINGS,
   DENSITY_LABELS,
   FORMAT_LABELS,
   patchRoleMetrics,
+  USE_CASE_LABELS,
+  withFormat,
   type DensityId,
   type PageFormatId,
   type StripDesignSettings,
 } from '@core/design-settings';
+import { A4_HEIGHT_PT, A4_WIDTH_PT, mmToPt } from '@core/units';
+import { GridThumbnail } from '@/components/GridThumbnail';
 import { ROLE_LABELS_RU, TEXT_STYLE_ROLES, type TextStyleRole } from '@core/roles';
 import {
   assignSelectionToSection,
@@ -120,6 +126,15 @@ export function App() {
   function patchSettings(patch: Partial<StripDesignSettings>) {
     setSettings((prev) => ({ ...prev, ...patch }));
   }
+
+  const formatPageSize =
+    settings.format === 'square'
+      ? { width: mmToPt(210), height: mmToPt(210) }
+      : settings.format === 'a5-portrait'
+        ? { width: mmToPt(148), height: mmToPt(210) }
+        : { width: A4_WIDTH_PT, height: A4_HEIGHT_PT };
+  const gridBaseline = baselineFromSettings(settings);
+  const formatBlueprints = blueprintsForFormat(settings.format);
 
   async function takeText(sectionId: string, target: SelectionTextTarget) {
     setBusy(true);
@@ -406,6 +421,7 @@ export function App() {
         project: { ...project, versions, activeVersionId: activeVersion.id },
         versionId: activeVersion.id,
         mode: 'export',
+        showGrid: settings.exportShowGrid,
       });
       if (result.type !== 'RENDER_BOOK_RESULT') throw new Error('Неожиданный ответ экспорта');
       setStatus(`Экспортировано узлов: ${result.nodeIds.length}`);
@@ -472,46 +488,95 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Формат, развороты, цвета и два шрифта. Длинный текст уйдёт на несколько полос
-                автоматически. Кегли ролей — в «Дополнительно».
+                Формат и модульная сетка по Бокману. Интерлиньяж основного текста задаёт базовую
+                линию сетки. Дефолт уже даёт аккуратную вёрстку — дальше только при желании.
               </Hint>
 
               <Field label="Формат страницы">
-                <select
-                  className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
-                  value={settings.format}
-                  onChange={(e) => patchSettings({ format: e.target.value as PageFormatId })}
-                >
+                <div className="grid grid-cols-3 gap-1.5">
                   {(Object.keys(FORMAT_LABELS) as PageFormatId[]).map((id) => (
-                    <option key={id} value={id}>
+                    <button
+                      key={id}
+                      type="button"
+                      className={`rounded-md border px-2 py-1.5 text-2xs ${
+                        settings.format === id
+                          ? 'border-foreground bg-muted font-medium'
+                          : 'border-border'
+                      }`}
+                      onClick={() => setSettings((prev) => withFormat(prev, id))}
+                    >
                       {FORMAT_LABELS[id]}
-                    </option>
+                    </button>
                   ))}
-                </select>
+                </div>
               </Field>
 
+              <div>
+                <p className="mb-1.5 text-xs font-medium">Модульная сетка</p>
+                <p className="mb-2 text-2xs text-muted-foreground">
+                  Базовая линия {gridBaseline} pt · {formatBlueprints.length} пресетов
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {formatBlueprints.map((bp) => (
+                    <GridThumbnail
+                      key={bp.id}
+                      blueprint={bp}
+                      pageWidth={formatPageSize.width}
+                      pageHeight={formatPageSize.height}
+                      baseline={gridBaseline}
+                      selected={settings.gridPresetId === bp.id}
+                      onSelect={() => patchSettings({ gridPresetId: bp.id })}
+                    />
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[10px] text-muted-foreground">
+                  Подходит:{' '}
+                  {(
+                    formatBlueprints.find((b) => b.id === settings.gridPresetId)?.uses ?? []
+                  )
+                    .map((u) => USE_CASE_LABELS[u] ?? u)
+                    .join(', ') || '—'}
+                </p>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Поля, мм">
+                <Field label="Кегль текста, pt">
                   <Input
                     type="number"
                     min={8}
-                    max={40}
-                    value={settings.marginMm}
-                    onChange={(e) => patchSettings({ marginMm: Number(e.target.value) || 19 })}
+                    max={14}
+                    step={0.5}
+                    value={settings.metrics.body.size}
+                    onChange={(e) => {
+                      const size = Number(e.target.value) || 10;
+                      setSettings((prev) =>
+                        patchRoleMetrics(prev, 'body', {
+                          size,
+                          lineHeight: Math.max(size + 2, prev.metrics.body.lineHeight),
+                        }),
+                      );
+                    }}
                   />
                 </Field>
-                <Field label="Колонки">
+                <Field label="Интерлиньяж, pt">
                   <Input
                     type="number"
-                    min={2}
-                    max={8}
-                    value={settings.columns}
-                    onChange={(e) => patchSettings({ columns: Number(e.target.value) || 4 })}
+                    min={10}
+                    max={22}
+                    step={0.5}
+                    value={settings.metrics.body.lineHeight}
+                    onChange={(e) =>
+                      setSettings((prev) =>
+                        patchRoleMetrics(prev, 'body', {
+                          lineHeight: Number(e.target.value) || 14,
+                        }),
+                      )
+                    }
                   />
                 </Field>
               </div>
 
-              <Field label="Плотность">
+              <Field label="Плотность полей">
                 <select
                   className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
                   value={settings.density}
@@ -544,6 +609,24 @@ export function App() {
                     onChange={(e) => patchSettings({ allowPosterSpreads: e.target.checked })}
                   />
                   Плакатные развороты (фото на две полосы)
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4"
+                    checked={settings.showGridOverlay}
+                    onChange={(e) => patchSettings({ showGridOverlay: e.target.checked })}
+                  />
+                  Сетка на превью
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4"
+                    checked={settings.exportShowGrid}
+                    onChange={(e) => patchSettings({ exportShowGrid: e.target.checked })}
+                  />
+                  Сетка при экспорте в Figma (layoutGrids)
                 </label>
               </div>
 
@@ -855,12 +938,14 @@ export function App() {
                             project={project}
                             spread={spread}
                             pages={version.pages}
+                            showGrid={settings.showGridOverlay}
                             className="aspect-[3/2] w-full bg-white"
                           />
                         ) : project && version.pages[0] ? (
                           <PagePreview
                             project={project}
                             page={version.pages[0]}
+                            showGrid={settings.showGridOverlay}
                             className="aspect-[3/4] w-full bg-white"
                           />
                         ) : null}
@@ -929,6 +1014,7 @@ export function App() {
                       project={project}
                       spread={activeSpread}
                       pages={activeVersion.pages}
+                      showGrid={settings.showGridOverlay}
                       className="mx-auto max-h-44 w-full bg-white"
                     />
                     {figmaPreview && (

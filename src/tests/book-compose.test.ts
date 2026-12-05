@@ -68,7 +68,7 @@ describe('book-compose / этап 3', () => {
       ...DEFAULT_STRIP_DESIGN_SETTINGS,
       facingPages: true,
       allowPosterSpreads: true,
-      columns: 2,
+      gridPresetId: 'a4-2x4-text',
     });
 
     // Размножим body, чтобы гарантировать пагинацию

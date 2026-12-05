@@ -1,27 +1,45 @@
 import type { DesignSystem } from '../core/schema';
-import { GRID_PRESET_SPECS } from '../core/grid';
+import { resolveModularGrid } from '../core/modular-grid';
 import { createDefaultTypeStyles } from '../core/roles';
 import { A4_HEIGHT_PT, A4_WIDTH_PT } from '../core/units';
+import { defaultBlueprintId, getBlueprint, blueprintsForFormat } from './modular-grids';
 
-/** Строгий швейцарский редакционный пресет для A4. */
+/** Строгий швейцарский редакционный пресет для A4 (модульная сетка Бокмана). */
 export function createSwissEditorialDesign(): DesignSystem {
+  const baseline = 14;
+  const blueprint =
+    getBlueprint(defaultBlueprintId('a4-portrait')) ?? blueprintsForFormat('a4-portrait')[0]!;
+  const resolved = resolveModularGrid({
+    pageWidth: A4_WIDTH_PT,
+    pageHeight: A4_HEIGHT_PT,
+    blueprint,
+    baseline,
+  });
+  const candidates = blueprintsForFormat('a4-portrait')
+    .slice(0, 8)
+    .map((bp) => {
+      try {
+        return resolveModularGrid({
+          pageWidth: A4_WIDTH_PT,
+          pageHeight: A4_HEIGHT_PT,
+          blueprint: bp,
+          baseline,
+        }).spec;
+      } catch {
+        return null;
+      }
+    })
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
   return {
     page: {
       width: A4_WIDTH_PT,
       height: A4_HEIGHT_PT,
       facingPages: false,
     },
-    margins: {
-      top: 54,
-      bottom: 60,
-      inner: 54,
-      outer: 48,
-    },
-    gridCandidates: GRID_PRESET_SPECS,
-    baseline: {
-      step: 12,
-      offset: 0,
-    },
+    margins: resolved.margins,
+    gridCandidates: candidates.length ? candidates : [resolved.spec],
+    baseline: resolved.baseline,
     typeStyles: createDefaultTypeStyles(),
     colors: {
       paper: '#F7F5F2',

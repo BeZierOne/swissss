@@ -8,6 +8,13 @@ import {
   createDefaultTypeStyles,
   type TextStyleRole,
 } from './roles';
+import { resolveModularGrid } from './modular-grid';
+import {
+  blueprintsForFormat,
+  defaultBlueprintId,
+  getBlueprint,
+  MODULAR_GRID_BLUEPRINTS,
+} from '../presets/modular-grids';
 
 export type PageFormatId = 'a4-portrait' | 'a5-portrait' | 'square';
 export type DensityId = 'airy' | 'normal' | 'dense';
@@ -29,14 +36,18 @@ export type RoleMetrics = Pick<TypeStyle, 'size' | 'lineHeight' | 'tracking' | '
 
 export interface StripDesignSettings {
   format: PageFormatId;
-  marginMm: number;
-  columns: number;
+  /** id из MODULAR_GRID_BLUEPRINTS */
+  gridPresetId: string;
   density: DensityId;
   colors: StripColors;
   /** Развороты: зеркальные inner/outer поля, превью левая/правая. */
   facingPages: boolean;
   /** Разрешить плакатные развороты (изображение на две полосы). */
   allowPosterSpreads: boolean;
+  /** Показывать сетку в превью вариантов. */
+  showGridOverlay: boolean;
+  /** При экспорте в Figma навешивать layoutGrids на фрейм полосы. */
+  exportShowGrid: boolean;
   /** Шрифт заголовков: kicker, heading, subheading, quote, fact. */
   headingFont: FontChoice;
   /** Шрифт текста: body, lead, caption, credit, footnote, колонтитул, folio. */
@@ -64,12 +75,13 @@ export const DEFAULT_STRIP_COLORS: StripColors = {
 
 export const DEFAULT_STRIP_DESIGN_SETTINGS: StripDesignSettings = {
   format: 'a4-portrait',
-  marginMm: 19,
-  columns: 4,
+  gridPresetId: defaultBlueprintId('a4-portrait'),
   density: 'normal',
   colors: { ...DEFAULT_STRIP_COLORS },
   facingPages: true,
   allowPosterSpreads: true,
+  showGridOverlay: true,
+  exportShowGrid: true,
   headingFont: { family: 'PT Sans', style: 'Bold' },
   bodyFont: { family: 'PT Sans', style: 'Regular' },
   metrics: Object.fromEntries(
@@ -83,32 +95,64 @@ const FORMAT_SIZES: Record<PageFormatId, { width: number; height: number }> = {
   square: { width: mmToPt(210), height: mmToPt(210) },
 };
 
-const DENSITY_MARGIN_SCALE: Record<DensityId, number> = {
-  airy: 1.2,
+const DENSITY_BASELINE_SCALE: Record<DensityId, number> = {
+  airy: 1.15,
   normal: 1,
-  dense: 0.75,
+  dense: 0.92,
 };
 
-const DENSITY_BASELINE: Record<DensityId, number> = {
-  airy: 14,
-  normal: 12,
-  dense: 11,
-};
+/** Базовая линия = интерлиньяж body × плотность. */
+export function baselineFromSettings(settings: StripDesignSettings): number {
+  const bodyLh = settings.metrics.body.lineHeight;
+  const scaled = bodyLh * DENSITY_BASELINE_SCALE[settings.density];
+  return Math.max(8, Math.round(scaled * 100) / 100);
+}
 
 export function applyStripDesignSettings(
   settings: StripDesignSettings,
   base: DesignSystem = createSwissEditorialDesign(),
 ): DesignSystem {
   const page = FORMAT_SIZES[settings.format];
-  const marginPt = mmToPt(settings.marginMm) * DENSITY_MARGIN_SCALE[settings.density];
-  const preferred = Math.min(12, Math.max(2, Math.round(settings.columns)));
-  const gridCandidates = filterGridsByColumns(base.gridCandidates, preferred);
+  const baseline = baselineFromSettings(settings);
+
+  let blueprint = getBlueprint(settings.gridPresetId);
+  if (!blueprint || !blueprint.formats.includes(settings.format)) {
+    const id = defaultBlueprintId(settings.format);
+    blueprint = getBlueprint(id) ?? blueprintsForFormat(settings.format)[0];
+  }
+  if (!blueprint) {
+    throw new Error('Нет пресетов модульной сетки для формата');
+  }
+
+  const resolved = resolveModularGrid({
+    pageWidth: page.width,
+    pageHeight: page.height,
+    blueprint,
+    baseline,
+  });
+
+  // Кандидаты: выбранный + несколько соседних того же формата (для вариантов книги).
+  const formatBlueprints = blueprintsForFormat(settings.format);
+  const neighborSpecs: GridSpec[] = [resolved.spec];
+  for (const bp of formatBlueprints) {
+    if (bp.id === blueprint.id) continue;
+    if (neighborSpecs.length >= 6) break;
+    try {
+      const alt = resolveModularGrid({
+        pageWidth: page.width,
+        pageHeight: page.height,
+        blueprint: bp,
+        baseline,
+      });
+      neighborSpecs.push(alt.spec);
+    } catch {
+      // skip
+    }
+  }
 
   const typeStyles: Record<string, TypeStyle> = { ...base.typeStyles };
   for (const role of TEXT_STYLE_ROLES) {
     const font = HEADING_FONT_ROLES.includes(role) ? settings.headingFont : settings.bodyFont;
-    // У heading по умолчанию Bold, у quote — Italic из метрик/пресета style не хранится в metrics —
-    // начертание берём из группы, кроме quote/fact где сохраняем характер пресета через style группы.
     let styleName = font.style;
     if (role === 'quote' && !/italic/i.test(styleName)) {
       styleName = styleName.includes('Bold') ? 'Bold Italic' : 'Italic';
@@ -125,8 +169,6 @@ export function applyStripDesignSettings(
       ...settings.metrics[role],
     };
   }
-  // Для группы заголовков: fact/heading используют выбранное начертание группы;
-  // quote пытается Italic-вариант того же семейства (fallback на style группы в loadFont).
 
   const bodySize = settings.metrics.body.size;
 
@@ -138,17 +180,9 @@ export function applyStripDesignSettings(
       height: page.height,
       facingPages: settings.facingPages,
     },
-    margins: {
-      top: marginPt,
-      bottom: marginPt * 1.1,
-      inner: marginPt,
-      outer: marginPt * 0.9,
-    },
-    baseline: {
-      step: DENSITY_BASELINE[settings.density],
-      offset: 0,
-    },
-    gridCandidates,
+    margins: resolved.margins,
+    baseline: resolved.baseline,
+    gridCandidates: neighborSpecs,
     typeStyles,
     colors: {
       paper: settings.colors.paper,
@@ -177,6 +211,15 @@ export function patchRoleMetrics(
       [role]: { ...settings.metrics[role], ...patch },
     },
   };
+}
+
+/** При смене формата подставляет дефолтный пресет сетки этого формата. */
+export function withFormat(settings: StripDesignSettings, format: PageFormatId): StripDesignSettings {
+  const current = getBlueprint(settings.gridPresetId);
+  if (current?.formats.includes(format)) {
+    return { ...settings, format };
+  }
+  return { ...settings, format, gridPresetId: defaultBlueprintId(format) };
 }
 
 export function filterGridsByColumns(grids: GridSpec[], columns: number): GridSpec[] {
@@ -208,4 +251,11 @@ export const ALIGN_LABELS: Record<TypeStyle['align'], string> = {
   justify: 'По ширине',
 };
 
-export { BODY_FONT_ROLES, HEADING_FONT_ROLES };
+export const USE_CASE_LABELS: Record<string, string> = {
+  text: 'текст',
+  album: 'альбом',
+  poster: 'плакат',
+  magazine: 'журнал',
+};
+
+export { BODY_FONT_ROLES, HEADING_FONT_ROLES, MODULAR_GRID_BLUEPRINTS, blueprintsForFormat, getBlueprint };

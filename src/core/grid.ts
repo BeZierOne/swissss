@@ -1,4 +1,6 @@
 import type { DesignSystem, GridSpec, Rect } from './schema';
+import { resolveModularGrid, type ModularGridBlueprint } from './modular-grid';
+import { MODULAR_GRID_BLUEPRINTS } from '../presets/modular-grids';
 
 export interface GridGeometry {
   spec: GridSpec;
@@ -130,52 +132,49 @@ export function snapToBaseline(y: number, step: number, offset = 0): number {
   return Math.round((y - offset) / step) * step + offset;
 }
 
-export const GRID_PRESET_SPECS: GridSpec[] = [
-  { id: 'cols-1', columns: 1, rows: 1, columnGap: 0, rowGap: 0 },
-  { id: 'cols-2', columns: 2, rows: 4, columnGap: 14, rowGap: 12 },
-  { id: 'cols-3', columns: 3, rows: 4, columnGap: 12, rowGap: 12 },
-  { id: 'cols-4', columns: 4, rows: 4, columnGap: 12, rowGap: 12 },
-  { id: 'cols-6', columns: 6, rows: 4, columnGap: 10, rowGap: 12 },
-  { id: 'grid-2x4', columns: 2, rows: 4, columnGap: 16, rowGap: 14 },
-  { id: 'grid-3x4', columns: 3, rows: 4, columnGap: 12, rowGap: 12 },
-  { id: 'grid-4x4', columns: 4, rows: 4, columnGap: 12, rowGap: 12 },
-  { id: 'grid-4x5', columns: 4, rows: 5, columnGap: 12, rowGap: 10 },
-  { id: 'grid-4x6', columns: 4, rows: 6, columnGap: 10, rowGap: 10 },
-  { id: 'grid-4x8', columns: 4, rows: 8, columnGap: 10, rowGap: 8 },
-  { id: 'grid-6x6', columns: 6, rows: 6, columnGap: 10, rowGap: 10 },
-  { id: 'grid-6x8', columns: 6, rows: 8, columnGap: 8, rowGap: 8 },
-  { id: 'grid-8x8', columns: 8, rows: 8, columnGap: 8, rowGap: 8 },
-  {
-    id: 'asym-2-1',
-    columns: 3,
-    rows: 4,
-    columnGap: 14,
-    rowGap: 12,
-    columnWeights: [2, 1, 1],
-  },
-  {
-    id: 'asym-1-2',
-    columns: 3,
-    rows: 4,
-    columnGap: 14,
-    rowGap: 12,
-    columnWeights: [1, 1, 2],
-  },
-  {
-    id: 'compound-6',
-    columns: 6,
-    rows: 5,
-    columnGap: 10,
-    rowGap: 10,
-    columnWeights: [1, 1, 1, 1, 1, 1],
-    rowWeights: [1.2, 1, 1, 1, 0.8],
-  },
-  {
-    id: 'manuscript',
-    columns: 1,
-    rows: 6,
-    columnGap: 0,
-    rowGap: 12,
-    rowWeights: [0.8, 1, 1, 1, 1, 0.6],
-  },
-];
+/** Сходимость геометрии: сумма модулей и зазоров равна contentBox. */
+export function geometryConverges(geometry: GridGeometry, epsilon = 0.05): boolean {
+  const { contentBox, columns, rows, spec } = geometry;
+  if (!columns.length || !rows.length) return false;
+  const sumW =
+    columns.reduce((a, c) => a + c.w, 0) + spec.columnGap * Math.max(0, spec.columns - 1);
+  const sumH = rows.reduce((a, r) => a + r.h, 0) + spec.rowGap * Math.max(0, spec.rows - 1);
+  return Math.abs(sumW - contentBox.w) <= epsilon && Math.abs(sumH - contentBox.h) <= epsilon;
+}
+
+/**
+ * Спеки-кандидаты из blueprint-библиотеки при заданном baseline.
+ * Для обратной совместимости с прежним GRID_PRESET_SPECS.
+ */
+export function gridSpecsFromBlueprints(
+  blueprints: ModularGridBlueprint[] = MODULAR_GRID_BLUEPRINTS,
+  pageWidth: number,
+  pageHeight: number,
+  baseline: number,
+): GridSpec[] {
+  const specs: GridSpec[] = [];
+  for (const bp of blueprints) {
+    try {
+      const resolved = resolveModularGrid({
+        pageWidth,
+        pageHeight,
+        blueprint: bp,
+        baseline,
+      });
+      specs.push(resolved.spec);
+    } catch {
+      // пропускаем неразрешимые при данном baseline
+    }
+  }
+  return specs;
+}
+
+/** @deprecated Используйте MODULAR_GRID_BLUEPRINTS + resolveModularGrid. Оставлено для тестов. */
+export const GRID_PRESET_SPECS: GridSpec[] = MODULAR_GRID_BLUEPRINTS.map((bp) => ({
+  id: bp.id,
+  columns: bp.columns,
+  rows: bp.rows,
+  columnGap: 12,
+  rowGap: 12,
+  columnWeights: bp.columnWeights,
+}));

@@ -18,6 +18,7 @@ export async function renderVersionToFigma(
   project: BookProject,
   version: LayoutVersion,
   mode: 'preview-temp' | 'export',
+  options: { showGrid?: boolean } = {},
 ): Promise<RenderResult> {
   const nodeIds: string[] = [];
   const issues: ValidationReport['issues'] = [];
@@ -61,7 +62,7 @@ export async function renderVersionToFigma(
       allowOverlap: page.pageType === 'poster',
     });
     issues.push(...report.issues);
-    const frame = await createPageFrame(project, page, version, mode);
+    const frame = await createPageFrame(project, page, version, mode, options);
     const spreadId = pageToSpread.get(page.id);
     const group = spreadId ? spreadGroups.get(spreadId) : undefined;
     if (group && mode === 'export') {
@@ -96,6 +97,7 @@ async function createPageFrame(
   page: PageLayout,
   version: LayoutVersion,
   mode: 'preview-temp' | 'export',
+  options: { showGrid?: boolean } = {},
 ): Promise<FrameNode> {
   const frame = figma.createFrame();
   const index = String(page.folioNumber ?? page.pageIndex + 1).padStart(3, '0');
@@ -118,6 +120,10 @@ async function createPageFrame(
   if (page.chapterId) writeNodeMeta(frame, 'chapterId', page.chapterId);
   if (page.chapterTitle) writeNodeMeta(frame, 'chapterTitle', page.chapterTitle);
   if (page.folioNumber != null) writeNodeMeta(frame, 'folio', String(page.folioNumber));
+
+  if (options.showGrid && mode === 'export') {
+    applyLayoutGrids(frame, project, page);
+  }
 
   const sectionFrames = new Map<string, FrameNode>();
 
@@ -294,4 +300,57 @@ function hexToRgb(hex: string): RGB {
     g: ((n >> 8) & 255) / 255,
     b: (n & 255) / 255,
   };
+}
+
+/** Нативные layoutGrids Figma: колонки, ряды, базовая линия. */
+function applyLayoutGrids(
+  frame: FrameNode,
+  project: BookProject,
+  page: PageLayout,
+): void {
+  const design = project.design;
+  const spec =
+    design.gridCandidates.find((g) => g.id === page.gridId) ?? design.gridCandidates[0];
+  if (!spec) return;
+
+  const box = contentBoxForPage(design, page.side);
+  const colW =
+    (box.w - spec.columnGap * Math.max(0, spec.columns - 1)) / Math.max(1, spec.columns);
+  const rowH = (box.h - spec.rowGap * Math.max(0, spec.rows - 1)) / Math.max(1, spec.rows);
+  const gridColor = { r: 0.75, g: 0.15, b: 0.15, a: 0.35 };
+  const baselineColor = { r: 0.2, g: 0.35, b: 0.75, a: 0.25 };
+
+  const grids: LayoutGrid[] = [
+    {
+      pattern: 'COLUMNS',
+      alignment: 'MIN',
+      sectionSize: ptToFigmaUnits(colW),
+      count: spec.columns,
+      gutterSize: ptToFigmaUnits(spec.columnGap),
+      offset: ptToFigmaUnits(box.x),
+      visible: true,
+      color: gridColor,
+    },
+    {
+      pattern: 'ROWS',
+      alignment: 'MIN',
+      sectionSize: ptToFigmaUnits(rowH),
+      count: spec.rows,
+      gutterSize: ptToFigmaUnits(spec.rowGap),
+      offset: ptToFigmaUnits(box.y),
+      visible: true,
+      color: gridColor,
+    },
+  ];
+
+  if (design.baseline.step > 0) {
+    grids.push({
+      pattern: 'GRID',
+      sectionSize: ptToFigmaUnits(design.baseline.step),
+      visible: true,
+      color: baselineColor,
+    });
+  }
+
+  frame.layoutGrids = grids;
 }
