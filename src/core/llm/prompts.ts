@@ -1,30 +1,16 @@
 import type { ContentSection, StripDraft, StripPhoto } from '../strip-draft';
 
 export function markupSystemPrompt(): string {
-  return [
-    'Ты — редактор русской вёрстки. Разбей сплошной текст на смысловые блоки.',
-    'Найди заголовки, подзаголовки, рубрики (kicker), лиды, цитаты, фактоиды.',
-    'Не выдумывай факты и не переписывай смысл. Текст тела сохраняй близко к оригиналу.',
-    'Ответ — строго JSON по схеме: { "sections": [ { "title", "kicker", "heading", "subheading", "lead", "body", "facts": string[], "quotes": string[] } ] }.',
-  ].join(' ');
+  // Короче: схема уже в response_format.json_schema.
+  return 'Редактор вёрстки. Разбей текст на блоки (kicker/heading/subheading/lead/body/facts/quotes). Не выдумывай. JSON.';
 }
 
 export function contentCheckSystemPrompt(): string {
-  return [
-    'Ты — корректор редакционных материалов.',
-    'Ищи мусорный текст, обрезанные фразы, опечатки, бессмыслицу, несоответствие подписей фото содержанию.',
-    'Не предлагай переписать всё подряд — только конкретные замечания.',
-    'Ответ — строго JSON: { "summary": string, "issues": [ { "severity": "error"|"warning"|"info", "code": string, "message": string, "sectionId"?, "sectionTitle"?, "field"?, "photoId"? } ] }.',
-  ].join(' ');
+  return 'Корректор. Мусор, обрывы, опечатки, несоответствие подписей. Только замечания. JSON.';
 }
 
 export function critiqueSystemPrompt(): string {
-  return [
-    'Ты — критик редакционной вёрстки (швейцарская школа / Бокман).',
-    'Оцени перегруз, пустоты, читаемость, композицию. Не предлагай координаты или удаление контента.',
-    'Если есть описание раскладки и/или изображение превью — опирайся на них.',
-    'Ответ — строго JSON: { "score": number 0..1, "summary": string, "issues": [ { "severity", "category": "overload"|"emptiness"|"readability"|"composition"|"other", "message" } ] }.',
-  ].join(' ');
+  return 'Критик вёрстки (Бокман). Перегруз/пустоты/читаемость/композиция. Без координат. JSON.';
 }
 
 export function draftToCheckPayload(draft: StripDraft): string {
@@ -33,16 +19,13 @@ export function draftToCheckPayload(draft: StripDraft): string {
     .filter((s) => s.enabled)
     .map((s) => serializeSection(s));
   const loose = draft.loosePhotos.filter((p) => p.enabled).map(serializePhoto);
-  return JSON.stringify(
-    {
-      sections,
-      loosePhotos: loose,
-      footnotes: draft.footnotes.filter((f) => f.enabled).map((f) => ({ id: f.id, text: f.text })),
-      runningHeader: draft.runningHeaderEnabled ? draft.runningHeader : undefined,
-    },
-    null,
-    2,
-  );
+  // Компактный JSON — меньше prompt_tokens.
+  return JSON.stringify({
+    sections,
+    loosePhotos: loose.length ? loose : undefined,
+    footnotes: draft.footnotes.filter((f) => f.enabled).map((f) => ({ id: f.id, text: f.text })),
+    runningHeader: draft.runningHeaderEnabled ? draft.runningHeader : undefined,
+  });
 }
 
 function serializeSection(section: ContentSection) {

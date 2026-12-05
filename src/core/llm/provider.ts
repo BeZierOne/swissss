@@ -19,12 +19,21 @@ export type ChatCompletionRequest = {
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxTokens?: number;
+  /** Метка для счётчика сессии (markup/check/critique). */
+  operation?: string;
 };
 
 export type ChatCompletionResult = {
   content: string;
   model?: string;
-  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+    precachedPromptTokens?: number;
+  };
+  /** Ответ из локального кэша одинаковых запросов. */
+  fromCache?: boolean;
 };
 
 export type UploadedFileRef = {
@@ -48,4 +57,8 @@ export type CreateProviderOptions = {
   settings: LlmSettings;
   /** Для тестов / dry-run UI. */
   fetchImpl?: typeof fetch;
+  /** Накопитель токенов сессии (UI). */
+  usageStore?: import('./usage').SessionUsageStore;
+  /** Кэш одинаковых chat-ответов. */
+  enableResponseCache?: boolean;
 };

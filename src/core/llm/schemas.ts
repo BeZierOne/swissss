@@ -75,11 +75,13 @@ export const LlmSettingsSchema = z.object({
   /** Authorization key (Basic) — только clientStorage, не в git. */
   credentials: z.string().default(''),
   scope: z.string().default('GIGACHAT_API_PERS'),
+  /** Pro-пул freemium: 40M; Lite (`GigaChat-2`) — 250M и дешевле по квоте. */
   model: z.string().default('GigaChat-2-Pro'),
   transport: LlmTransportSchema.default('proxy'),
   proxyBaseUrl: z.string().default('http://127.0.0.1:8787'),
   timeoutMs: z.number().int().positive().default(60_000),
-  maxTextChars: z.number().int().positive().default(24_000),
+  /** Лимит символов на один запрос (экономия токенов). */
+  maxTextChars: z.number().int().positive().default(12_000),
 });
 export type LlmSettings = z.infer<typeof LlmSettingsSchema>;
 

@@ -13,10 +13,12 @@ import {
   createLlmProvider,
   DEFAULT_LLM_SETTINGS,
   markupToStripDraft,
+  sharedSessionUsage,
   type ContentCheckResult,
   type LayoutCritiqueResult,
   type LlmSettings,
   type MarkupResult,
+  type SessionUsageSnapshot,
 } from '@core/llm';
 import type { LayoutVersion, PageLayout } from '@core/schema';
 import type { StripDraft } from '@core/strip-draft';
@@ -49,6 +51,7 @@ export function LlmPanel(props: Props) {
   const [proposal, setProposal] = useState<MarkupResult | null>(null);
   const [check, setCheck] = useState<ContentCheckResult | null>(null);
   const [critique, setCritique] = useState<LayoutCritiqueResult | null>(null);
+  const [usage, setUsage] = useState<SessionUsageSnapshot>(() => sharedSessionUsage.snapshot());
 
   const providerLabel = useMemo(() => {
     if (props.llmSettings.provider === 'mock' || props.llmSettings.transport === 'mock') {
@@ -56,6 +59,10 @@ export function LlmPanel(props: Props) {
     }
     return props.llmSettings.transport === 'direct' ? 'GigaChat direct' : 'GigaChat proxy';
   }, [props.llmSettings]);
+
+  function refreshUsage() {
+    setUsage(sharedSessionUsage.snapshot());
+  }
 
   function patch(partial: Partial<LlmSettings>) {
     props.onSettingsChange({ ...props.llmSettings, ...partial });
@@ -93,7 +100,11 @@ export function LlmPanel(props: Props) {
     try {
       const result = await makeProvider().markupContent(text);
       setProposal(result);
-      props.setStatus(`Разметка: предложено блоков ${result.sections.length}`);
+      refreshUsage();
+      const snap = sharedSessionUsage.snapshot();
+      props.setStatus(
+        `Разметка: ${result.sections.length} блок(ов) · сессия ${snap.totalTokens} ток.`,
+      );
     } catch (error) {
       props.setStatus(error instanceof Error ? error.message : 'Ошибка разметки');
     } finally {
@@ -107,6 +118,7 @@ export function LlmPanel(props: Props) {
     try {
       const result = await makeProvider().checkContent(props.draft);
       setCheck(result);
+      refreshUsage();
       props.setStatus(result.summary || `Замечаний: ${result.issues.length}`);
     } catch (error) {
       props.setStatus(error instanceof Error ? error.message : 'Ошибка проверки');
@@ -136,6 +148,7 @@ export function LlmPanel(props: Props) {
       });
       setCritique(result);
       props.onLlmScore(props.activeVersion.id, result.score);
+      refreshUsage();
       props.setStatus(`Критика: ${result.score.toFixed(2)} · ${result.summary}`);
     } catch (error) {
       props.setStatus(error instanceof Error ? error.message : 'Ошибка оценки');
@@ -165,6 +178,22 @@ export function LlmPanel(props: Props) {
           </div>
           <p className="text-2xs text-muted-foreground">
             Опционально. Текст и скриншоты уходят наружу только после явного разрешения и по кнопке.
+          </p>
+          <p className="text-2xs tabular-nums text-muted-foreground">
+            Сессия: {usage.totalTokens.toLocaleString('ru-RU')} ток. · {usage.calls} вызов.
+            {usage.byOperation.markup ? ` · разметка ${usage.byOperation.markup}` : ''}
+            {usage.byOperation.check ? ` · проверка ${usage.byOperation.check}` : ''}
+            {usage.byOperation.critique ? ` · критика ${usage.byOperation.critique}` : ''}{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2"
+              onClick={() => {
+                sharedSessionUsage.reset();
+                refreshUsage();
+              }}
+            >
+              сбросить
+            </button>
           </p>
         </div>
         <Button
@@ -251,12 +280,28 @@ export function LlmPanel(props: Props) {
                   />
                 </Field>
                 <Field label="Модель">
-                  <Input
+                  <select
+                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
                     value={props.llmSettings.model}
                     onChange={(e) => patch({ model: e.target.value })}
-                  />
+                  >
+                    <option value="GigaChat-2-Pro">GigaChat-2-Pro (пул 40M)</option>
+                    <option value="GigaChat-2">GigaChat-2 Lite (пул 250M)</option>
+                    <option value="GigaChat-2-Max">GigaChat-2-Max (пул 25M)</option>
+                    <option value="GigaChat-3-Ultra">GigaChat-3-Ultra (пул 50M)</option>
+                  </select>
                 </Field>
               </div>
+              <Field label="Лимит символов на запрос">
+                <Input
+                  type="number"
+                  min={2000}
+                  max={100000}
+                  step={1000}
+                  value={props.llmSettings.maxTextChars}
+                  onChange={(e) => patch({ maxTextChars: Number(e.target.value) || 12_000 })}
+                />
+              </Field>
 
               {props.llmSettings.transport === 'proxy' && (
                 <Field label="URL прокси">

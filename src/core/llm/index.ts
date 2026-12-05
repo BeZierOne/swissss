@@ -11,6 +11,7 @@ export * from './provider';
 export * from './mock-provider';
 export * from './gigachat-provider';
 export * from './apply-markup';
+export * from './usage';
 
 export function createLlmProvider(options: CreateProviderOptions): LlmProvider {
   const settings: LlmSettings = { ...DEFAULT_LLM_SETTINGS, ...options.settings };

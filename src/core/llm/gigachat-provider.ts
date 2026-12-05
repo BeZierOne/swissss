@@ -23,6 +23,12 @@ import {
   type LlmSettings,
   type MarkupResult,
 } from './schemas';
+import {
+  hashPayload,
+  ResponseCache,
+  sharedSessionUsage,
+  type SessionUsageStore,
+} from './usage';
 
 const MARKUP_SCHEMA = {
   type: 'object',
@@ -111,20 +117,52 @@ export class GigaChatProvider implements LlmProvider {
   readonly id = 'gigachat';
   private readonly settings: LlmSettings;
   private readonly fetchImpl: typeof fetch;
+  private readonly usageStore: SessionUsageStore;
+  private readonly cache: ResponseCache<ChatCompletionResult> | null;
 
   constructor(options: CreateProviderOptions) {
     this.settings = options.settings;
     this.fetchImpl = options.fetchImpl ?? fetch.bind(globalThis);
+    this.usageStore = options.usageStore ?? sharedSessionUsage;
+    this.cache = options.enableResponseCache === false ? null : new ResponseCache(24);
   }
 
   async chat(request: ChatCompletionRequest): Promise<ChatCompletionResult> {
     assertConsent(this.settings.allowSend);
     assertCredentials(this.settings.credentials, this.settings.transport);
 
-    if (this.settings.transport === 'proxy') {
-      return this.chatViaProxy(request);
+    const cacheKey = hashPayload([
+      this.settings.model,
+      this.settings.transport,
+      request.operation ?? 'chat',
+      request.temperature ?? null,
+      request.maxTokens ?? null,
+      request.jsonSchema ?? null,
+      request.messages,
+    ]);
+    const cached = this.cache?.get(cacheKey);
+    if (cached) {
+      return { ...cached, fromCache: true, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } };
     }
-    return this.chatDirect(request);
+
+    const result =
+      this.settings.transport === 'proxy'
+        ? await this.chatViaProxy(request)
+        : await this.chatDirect(request);
+
+    if (result.usage) {
+      this.usageStore.add(
+        {
+          promptTokens: result.usage.promptTokens ?? 0,
+          completionTokens: result.usage.completionTokens ?? 0,
+          totalTokens: result.usage.totalTokens ?? 0,
+          precachedPromptTokens: result.usage.precachedPromptTokens,
+        },
+        request.operation ?? 'chat',
+      );
+    }
+    this.cache?.set(cacheKey, result);
+    return result;
   }
 
   async uploadImage(pngBase64OrDataUrl: string, filename = 'preview.png'): Promise<UploadedFileRef> {
@@ -141,16 +179,14 @@ export class GigaChatProvider implements LlmProvider {
   async markupContent(rawText: string): Promise<MarkupResult> {
     const { text } = truncateText(rawText, this.settings.maxTextChars);
     const result = await this.chat({
+      operation: 'markup',
       messages: [
         { role: 'system', content: markupSystemPrompt() },
-        {
-          role: 'user',
-          content: `РАЗМЕТКА\nРазбей текст на смысловые блоки. Верни JSON.\n\n${text}`,
-        },
+        { role: 'user', content: `РАЗМЕТКА\n${text}` },
       ],
       jsonSchema: MARKUP_SCHEMA as unknown as Record<string, unknown>,
       temperature: 0.2,
-      maxTokens: 4096,
+      maxTokens: 2048,
     });
     return parseJsonWithSchema(result.content, MarkupResultSchema);
   }
@@ -159,16 +195,14 @@ export class GigaChatProvider implements LlmProvider {
     const payload = draftToCheckPayload(draft);
     const { text } = truncateText(payload, this.settings.maxTextChars);
     const result = await this.chat({
+      operation: 'check',
       messages: [
         { role: 'system', content: contentCheckSystemPrompt() },
-        {
-          role: 'user',
-          content: `ПРОВЕРКА\nПроверь материалы на мусор, обрывы, опечатки и несоответствие подписей. JSON:\n\n${text}`,
-        },
+        { role: 'user', content: `ПРОВЕРКА\n${text}` },
       ],
       jsonSchema: CHECK_SCHEMA as unknown as Record<string, unknown>,
       temperature: 0.1,
-      maxTokens: 3072,
+      maxTokens: 1024,
     });
     return parseJsonWithSchema(result.content, ContentCheckResultSchema);
   }
@@ -189,17 +223,18 @@ export class GigaChatProvider implements LlmProvider {
       }
     }
     const result = await this.chat({
+      operation: 'critique',
       messages: [
         { role: 'system', content: critiqueSystemPrompt() },
         {
           role: 'user',
-          content: `ОЦЕНКА ВЁРСТКИ\nОцени вариант как критик. JSON.\n\n${text}`,
+          content: `ОЦЕНКА\n${text}`,
           attachments,
         },
       ],
       jsonSchema: CRITIQUE_SCHEMA as unknown as Record<string, unknown>,
       temperature: 0.3,
-      maxTokens: 2048,
+      maxTokens: 800,
     });
     return parseJsonWithSchema(result.content, LayoutCritiqueResultSchema);
   }
@@ -355,6 +390,7 @@ async function parseChatResponse(response: Response): Promise<ChatCompletionResu
       prompt_tokens?: number;
       completion_tokens?: number;
       total_tokens?: number;
+      precached_prompt_tokens?: number;
     };
   };
   const content = data.choices?.[0]?.message?.content;
@@ -369,6 +405,7 @@ async function parseChatResponse(response: Response): Promise<ChatCompletionResu
           promptTokens: data.usage.prompt_tokens,
           completionTokens: data.usage.completion_tokens,
           totalTokens: data.usage.total_tokens,
+          precachedPromptTokens: data.usage.precached_prompt_tokens,
         }
       : undefined,
   };

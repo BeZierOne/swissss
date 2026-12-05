@@ -7,6 +7,8 @@ import {
   sortVersionsWithLlmHint,
   truncateText,
   DEFAULT_LLM_SETTINGS,
+  SessionUsageStore,
+  draftToCheckPayload,
 } from '@core/llm';
 import { createEmptyStripDraft } from '@core/strip-draft';
 
@@ -146,5 +148,54 @@ describe('limits and soft sort', () => {
     const sorted = sortVersionsWithLlmHint(versions, { b: 1, a: 0 }, 0.5);
     expect(sorted[0].id).toBe('b');
     expect(versions[0].score.total).toBe(0.8);
+  });
+
+  it('компактно сериализует draft для проверки', () => {
+    const draft = createEmptyStripDraft();
+    draft.sections[0].heading = 'H';
+    draft.sections[0].body = 'B';
+    const payload = draftToCheckPayload(draft);
+    expect(payload.includes('\n  ')).toBe(false);
+    expect(payload).toContain('"heading":"H"');
+  });
+});
+
+describe('session usage and cache', () => {
+  it('накапливает токены и кэширует повтор', async () => {
+    const usage = new SessionUsageStore();
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  sections: [{ title: 'T', heading: 'H', body: 'B', facts: [], quotes: [] }],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    const provider = new GigaChatProvider({
+      settings: {
+        ...DEFAULT_LLM_SETTINGS,
+        allowSend: true,
+        credentials: 'dGVzdA==',
+        transport: 'proxy',
+      },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      usageStore: usage,
+    });
+    await provider.markupContent('один и тот же текст');
+    await provider.markupContent('один и тот же текст');
+    expect(calls).toBe(1);
+    expect(usage.snapshot().totalTokens).toBe(30);
+    expect(usage.snapshot().byOperation.markup).toBe(30);
   });
 });
