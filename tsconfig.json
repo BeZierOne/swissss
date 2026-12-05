@@ -30,7 +30,8 @@
     "dist",
     "src/plugin/**/*",
     "src/adapters/figma-reference.ts",
-    "src/adapters/storage.ts"
+    "src/adapters/storage.ts",
+    "src/adapters/llm-settings.ts"
   ]
 }
 

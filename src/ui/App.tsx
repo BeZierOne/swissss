@@ -17,6 +17,12 @@ import {
 import type { BookProject, LayoutVersion } from '@core/schema';
 import { createId } from '@core/schema';
 import {
+  DEFAULT_LLM_SETTINGS,
+  sortVersionsWithLlmHint,
+  type LlmSettings,
+} from '@core/llm';
+import { LlmPanel } from '@/components/LlmPanel';
+import {
   applyStripDesignSettings,
   baselineFromSettings,
   blueprintsForFormat,
@@ -91,6 +97,8 @@ export function App() {
   const [pluginOnline, setPluginOnline] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [figmaPreview, setFigmaPreview] = useState<string | null>(null);
+  const [llmSettings, setLlmSettings] = useState<LlmSettings>({ ...DEFAULT_LLM_SETTINGS });
+  const [llmScores, setLlmScores] = useState<Record<string, number>>({});
 
   useEffect(() => {
     const stop = startPluginBridge();
@@ -111,6 +119,17 @@ export function App() {
         setStatus('Нет ответа от main (откройте плагин из Figma Desktop)');
       });
 
+    void requestFromPlugin({
+      type: 'LOAD_LLM_SETTINGS',
+      requestId: createRequestId('llm'),
+    })
+      .then((res) => {
+        if (res.type === 'LOAD_LLM_SETTINGS_RESULT') setLlmSettings(res.settings);
+      })
+      .catch(() => {
+        /* offline / старый main — оставляем дефолт */
+      });
+
     return () => {
       stop();
       observer.disconnect();
@@ -119,6 +138,10 @@ export function App() {
   }, []);
 
   const summary = useMemo(() => summarizeStripDraft(draft), [draft]);
+  const sortedVersions = useMemo(
+    () => sortVersionsWithLlmHint(versions, llmScores),
+    [versions, llmScores],
+  );
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? versions[0];
   const activeSpread =
     activeVersion?.spreads.find((s) => s.id === activeSpreadId) ?? activeVersion?.spreads[0];
@@ -129,8 +152,34 @@ export function App() {
   const activePage = activeSpreadPages[0] ?? activeVersion?.pages[0];
   const unlockedThrough: WizardStep = versions.length ? 3 : summary.ready ? 3 : 2;
 
+  const pageSummaries = useMemo(() => {
+    if (!activeVersion || !project) return [] as string[];
+    return activeVersion.pages.map((page) => {
+      const roles = page.blocks
+        .map((b) => {
+          const content = project.chapters
+            .flatMap((c) => c.blocks)
+            .find((cb) => cb.id === b.contentId);
+          return content?.role ?? b.styleId ?? 'block';
+        })
+        .slice(0, 8);
+      return `${page.exportName ?? page.id} (${page.pageType}): ${roles.join(', ') || 'пусто'}`;
+    });
+  }, [activeVersion, project]);
+
   function patchSettings(patch: Partial<StripDesignSettings>) {
     setSettings((prev) => ({ ...prev, ...patch }));
+  }
+
+  async function persistLlmSettings(next: LlmSettings) {
+    const result = await requestFromPlugin({
+      type: 'SAVE_LLM_SETTINGS',
+      requestId: createRequestId('llm-save'),
+      settings: next,
+    });
+    if (result.type !== 'SAVE_LLM_SETTINGS_RESULT') {
+      throw new Error('Не удалось сохранить настройки LLM');
+    }
   }
 
   const formatPageSize =
@@ -871,6 +920,29 @@ export function App() {
                 {summary.hasBody ? '✓' : '—'} · фото {summary.photos} · {summary.totalChars} симв.
               </div>
 
+              <LlmPanel
+                llmSettings={llmSettings}
+                onSettingsChange={setLlmSettings}
+                onPersistSettings={persistLlmSettings}
+                draft={draft}
+                onApplyMarkup={(next) => {
+                  setDraft(next);
+                  setVersions([]);
+                  setProject(null);
+                }}
+                activeVersion={activeVersion}
+                activePage={activePage}
+                pageSummaries={pageSummaries}
+                figmaPreview={figmaPreview}
+                onLlmScore={(versionId, score) =>
+                  setLlmScores((prev) => ({ ...prev, [versionId]: score }))
+                }
+                busy={busy}
+                setBusy={setBusy}
+                setStatus={setStatus}
+                pluginOnline={pluginOnline}
+              />
+
               <div className="flex justify-between gap-2">
                 <Button variant="outline" onClick={() => setStep(1)}>
                   <ChevronLeft />
@@ -936,6 +1008,9 @@ export function App() {
                     {activeVersion.label ?? activeVersion.id} · {activeVersion.pages.length} полос ·{' '}
                     {activeVersion.spreads.length} разворотов · оценка{' '}
                     {activeVersion.score.total.toFixed(2)}
+                    {typeof llmScores[activeVersion.id] === 'number'
+                      ? ` · LLM ${llmScores[activeVersion.id]!.toFixed(2)}`
+                      : ''}
                   </p>
                 )}
 
@@ -947,10 +1022,33 @@ export function App() {
                   </ul>
                 )}
 
+                <LlmPanel
+                  llmSettings={llmSettings}
+                  onSettingsChange={setLlmSettings}
+                  onPersistSettings={persistLlmSettings}
+                  draft={draft}
+                  onApplyMarkup={(next) => {
+                    setDraft(next);
+                    setStep(2);
+                  }}
+                  activeVersion={activeVersion}
+                  activePage={activePage}
+                  pageSummaries={pageSummaries}
+                  figmaPreview={figmaPreview}
+                  onLlmScore={(versionId, score) =>
+                    setLlmScores((prev) => ({ ...prev, [versionId]: score }))
+                  }
+                  busy={busy}
+                  setBusy={setBusy}
+                  setStatus={setStatus}
+                  pluginOnline={pluginOnline}
+                />
+
                 <div className="grid min-h-0 flex-1 grid-cols-2 gap-2 overflow-auto">
-                  {versions.map((version) => {
+                  {sortedVersions.map((version) => {
                     const spread = version.spreads[0];
                     const selected = version.id === activeVersion?.id;
+                    const llm = llmScores[version.id];
                     return (
                       <button
                         key={version.id}
@@ -989,6 +1087,7 @@ export function App() {
                             </span>
                             <span className="text-2xs tabular-nums text-muted-foreground">
                               {version.score.total.toFixed(2)}
+                              {typeof llm === 'number' ? ` / ${llm.toFixed(2)}` : ''}
                             </span>
                           </div>
                           <p className="truncate text-[10px] text-muted-foreground">

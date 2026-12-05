@@ -6,6 +6,7 @@ import type {
   PageLayout,
   ValidationReport,
 } from '../core/schema';
+import type { LlmSettings } from '../core/llm/schemas';
 
 export type FontFamilyInfo = {
   family: string;
@@ -48,7 +49,9 @@ export type PluginRequest =
     }
   | { type: 'CANCEL_JOB'; requestId: string; jobId: string }
   | { type: 'SAVE_PROJECT'; requestId: string; project: BookProject }
-  | { type: 'LOAD_PROJECT'; requestId: string };
+  | { type: 'LOAD_PROJECT'; requestId: string }
+  | { type: 'SAVE_LLM_SETTINGS'; requestId: string; settings: LlmSettings }
+  | { type: 'LOAD_LLM_SETTINGS'; requestId: string };
 
 export type PluginResponse =
   | { type: 'PONG'; requestId: string; pluginName: string }
@@ -83,6 +86,8 @@ export type PluginResponse =
     }
   | { type: 'SAVE_PROJECT_RESULT'; requestId: string; ok: true }
   | { type: 'LOAD_PROJECT_RESULT'; requestId: string; project: BookProject | null }
+  | { type: 'SAVE_LLM_SETTINGS_RESULT'; requestId: string; ok: true }
+  | { type: 'LOAD_LLM_SETTINGS_RESULT'; requestId: string; settings: LlmSettings }
   | { type: 'ERROR'; requestId: string; message: string; code?: string }
   | { type: 'PROGRESS'; requestId: string; progress: number; message: string };
 

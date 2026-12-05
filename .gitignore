@@ -27,6 +27,9 @@ Thumbs.db
 .env.*
 !.env.example
 
+# GigaChat proxy generated CA bundle
+tools/gigachat-proxy/certs/_bundle.pem
+
 # Archives / temp
 *.zip
 *.tgz

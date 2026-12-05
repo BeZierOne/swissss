@@ -7,6 +7,17 @@
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["none"]
+    "allowedDomains": [
+      "http://localhost:8787",
+      "http://127.0.0.1:8787",
+      "https://api.giga.chat",
+      "https://ngw.devices.sberbank.ru",
+      "https://gigachat.devices.sberbank.ru"
+    ],
+    "reasoning": "Опциональная отправка текста и превью в GigaChat только после явного согласия в настройках (разметка, проверка контента, критика вёрстки). Рекомендуемый путь — локальный Node-прокси на 127.0.0.1:8787 (tools/gigachat-proxy) из‑за CORS Origin:null и сертификатов НУЦ Минцифры; прямые домены GigaChat — для экспериментального режима. Основной движок остаётся офлайн.",
+    "devAllowedDomains": [
+      "http://localhost:8787",
+      "http://127.0.0.1:8787"
+    ]
   }
 }
