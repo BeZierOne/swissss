@@ -7,9 +7,15 @@ import type {
   ValidationReport,
 } from '../core/schema';
 
+export type FontFamilyInfo = {
+  family: string;
+  styles: string[];
+};
+
 export type PluginRequest =
   | { type: 'PING'; requestId: string }
   | { type: 'IMPORT_SELECTION'; requestId: string }
+  | { type: 'LIST_AVAILABLE_FONTS'; requestId: string }
   | {
       type: 'MEASURE_TEXT_BATCH';
       requestId: string;
@@ -49,6 +55,11 @@ export type PluginResponse =
       requestId: string;
       materials: ImportedMaterial[];
       assets: Asset[];
+    }
+  | {
+      type: 'LIST_AVAILABLE_FONTS_RESULT';
+      requestId: string;
+      families: FontFamilyInfo[];
     }
   | {
       type: 'MEASURE_TEXT_BATCH_RESULT';

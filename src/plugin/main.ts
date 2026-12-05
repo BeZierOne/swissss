@@ -1,11 +1,12 @@
 /// <reference types="@figma/plugin-typings" />
+import { listAvailableFontFamilies } from '../adapters/figma-fonts';
 import { importSelectionFromFigma } from '../adapters/figma-reference';
 import { createFigmaTextMeasurer } from '../adapters/figma-measure';
 import { exportPagePreviewPng, renderVersionToFigma } from '../adapters/figma-render';
 import { loadProject, saveProject } from '../adapters/storage';
 import type { PluginRequest, PluginResponse } from '../shared/messages';
 
-figma.showUI(__html__, { width: 420, height: 740, themeColors: true });
+figma.showUI(__html__, { width: 440, height: 780, themeColors: true });
 
 figma.ui.onmessage = async (raw: PluginRequest) => {
   try {
@@ -20,6 +21,15 @@ figma.ui.onmessage = async (raw: PluginRequest) => {
           requestId: raw.requestId,
           materials: result.materials,
           assets: result.assets,
+        });
+        break;
+      }
+      case 'LIST_AVAILABLE_FONTS': {
+        const families = await listAvailableFontFamilies();
+        respond({
+          type: 'LIST_AVAILABLE_FONTS_RESULT',
+          requestId: raw.requestId,
+          families,
         });
         break;
       }

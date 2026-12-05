@@ -28,14 +28,19 @@ export const PageTypeSchema = z.enum([
 export type PageType = z.infer<typeof PageTypeSchema>;
 
 export const ContentRoleSchema = z.enum([
+  'kicker',
   'heading',
   'subheading',
+  'lead',
   'body',
   'image',
   'caption',
   'quote',
   'fact',
   'credit',
+  'footnote',
+  'runningHeader',
+  'folio',
 ]);
 export type ContentRole = z.infer<typeof ContentRoleSchema>;
 

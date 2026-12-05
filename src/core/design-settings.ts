@@ -1,6 +1,11 @@
 import type { DesignSystem, GridSpec, TypeStyle } from './schema';
 import { createSwissEditorialDesign } from '../presets/swiss-editorial';
 import { A4_HEIGHT_PT, A4_WIDTH_PT, mmToPt } from './units';
+import {
+  createDefaultTypeStyles,
+  TEXT_STYLE_ROLES,
+  type TextStyleRole,
+} from './roles';
 
 export type PageFormatId = 'a4-portrait' | 'a5-portrait' | 'square';
 export type DensityId = 'airy' | 'normal' | 'dense';
@@ -11,22 +16,17 @@ export interface StripDesignSettings {
   marginMm: number;
   /** Предпочтительное число колонок (фильтр кандидатов сетки). */
   columns: number;
-  fontFamily: string;
-  headingSize: number;
-  bodySize: number;
-  captionSize: number;
   density: DensityId;
+  /** Стиль каждой текстовой роли. */
+  styles: Record<TextStyleRole, TypeStyle>;
 }
 
 export const DEFAULT_STRIP_DESIGN_SETTINGS: StripDesignSettings = {
   format: 'a4-portrait',
   marginMm: 19,
   columns: 4,
-  fontFamily: 'PT Sans',
-  headingSize: 22,
-  bodySize: 10,
-  captionSize: 8,
   density: 'normal',
+  styles: createDefaultTypeStyles(),
 };
 
 const FORMAT_SIZES: Record<PageFormatId, { width: number; height: number }> = {
@@ -53,29 +53,15 @@ export function applyStripDesignSettings(
 ): DesignSystem {
   const page = FORMAT_SIZES[settings.format];
   const marginPt = mmToPt(settings.marginMm) * DENSITY_MARGIN_SCALE[settings.density];
-  const family = settings.fontFamily.trim() || 'PT Sans';
-
-  const heading = scaleType(base.typeStyles.heading, family, settings.headingSize, 1.18, 'Bold', 'left');
-  const subheading = scaleType(
-    base.typeStyles.subheading ?? base.typeStyles.body,
-    family,
-    Math.max(11, Math.round(settings.headingSize * 0.55)),
-    1.25,
-    'Regular',
-    'left',
-  );
-  const body = scaleType(base.typeStyles.body, family, settings.bodySize, 1.4, 'Regular', 'justify');
-  const caption = scaleType(
-    base.typeStyles.caption,
-    family,
-    settings.captionSize,
-    1.35,
-    'Regular',
-    'left',
-  );
-
   const preferred = Math.min(12, Math.max(2, Math.round(settings.columns)));
   const gridCandidates = filterGridsByColumns(base.gridCandidates, preferred);
+
+  const typeStyles: Record<string, TypeStyle> = { ...base.typeStyles };
+  for (const role of TEXT_STYLE_ROLES) {
+    typeStyles[role] = { ...settings.styles[role] };
+  }
+
+  const bodySize = settings.styles.body.size;
 
   return {
     ...base,
@@ -96,36 +82,26 @@ export function applyStripDesignSettings(
       offset: 0,
     },
     gridCandidates,
-    typeStyles: {
-      ...base.typeStyles,
-      heading,
-      subheading,
-      body,
-      caption,
-    },
+    typeStyles,
     rules: {
       ...base.rules,
-      minBodySize: Math.min(settings.bodySize, base.rules.minBodySize),
-      maxBodySize: Math.max(settings.bodySize, base.rules.maxBodySize),
+      minBodySize: Math.min(bodySize, base.rules.minBodySize),
+      maxBodySize: Math.max(bodySize, base.rules.maxBodySize),
     },
   };
 }
 
-function scaleType(
-  base: TypeStyle | undefined,
-  family: string,
-  size: number,
-  lineRatio: number,
-  style: string,
-  align: TypeStyle['align'],
-): TypeStyle {
+export function patchRoleStyle(
+  settings: StripDesignSettings,
+  role: TextStyleRole,
+  patch: Partial<TypeStyle>,
+): StripDesignSettings {
   return {
-    family,
-    style: base?.style ?? style,
-    size,
-    lineHeight: Math.round(size * lineRatio * 10) / 10,
-    tracking: base?.tracking ?? 0,
-    align: base?.align ?? align,
+    ...settings,
+    styles: {
+      ...settings.styles,
+      [role]: { ...settings.styles[role], ...patch },
+    },
   };
 }
 
@@ -150,4 +126,11 @@ export const DENSITY_LABELS: Record<DensityId, string> = {
   airy: 'Воздушная',
   normal: 'Обычная',
   dense: 'Плотная',
+};
+
+export const ALIGN_LABELS: Record<TypeStyle['align'], string> = {
+  left: 'Влево',
+  right: 'Вправо',
+  center: 'По центру',
+  justify: 'По ширине',
 };

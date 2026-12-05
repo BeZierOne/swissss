@@ -1,5 +1,6 @@
 import type { DesignSystem } from '../core/schema';
 import { GRID_PRESET_SPECS } from '../core/grid';
+import { createDefaultTypeStyles } from '../core/roles';
 import { A4_HEIGHT_PT, A4_WIDTH_PT } from '../core/units';
 
 /** Строгий швейцарский редакционный пресет для A4. */
@@ -21,40 +22,7 @@ export function createSwissEditorialDesign(): DesignSystem {
       step: 12,
       offset: 0,
     },
-    typeStyles: {
-      heading: {
-        family: 'PT Sans',
-        style: 'Bold',
-        size: 22,
-        lineHeight: 26,
-        tracking: -0.2,
-        align: 'left',
-      },
-      subheading: {
-        family: 'PT Sans',
-        style: 'Regular',
-        size: 12,
-        lineHeight: 16,
-        tracking: 0,
-        align: 'left',
-      },
-      body: {
-        family: 'PT Sans',
-        style: 'Regular',
-        size: 10,
-        lineHeight: 14,
-        tracking: 0,
-        align: 'justify',
-      },
-      caption: {
-        family: 'PT Sans',
-        style: 'Regular',
-        size: 8,
-        lineHeight: 11,
-        tracking: 0.1,
-        align: 'left',
-      },
-    },
+    typeStyles: createDefaultTypeStyles(),
     colors: {
       paper: '#F7F5F2',
       text: '#161616',

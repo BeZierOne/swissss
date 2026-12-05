@@ -6,6 +6,7 @@ import {
   LayoutTemplate,
   Loader2,
   MousePointerClick,
+  Plus,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -18,18 +19,24 @@ import {
   DEFAULT_STRIP_DESIGN_SETTINGS,
   DENSITY_LABELS,
   FORMAT_LABELS,
+  patchRoleStyle,
   type DensityId,
   type PageFormatId,
   type StripDesignSettings,
 } from '@core/design-settings';
+import { ROLE_LABELS_RU, TEXT_STYLE_ROLES, type TextStyleRole } from '@core/roles';
 import {
   assignSelectionTextsToDraft,
   createEmptyStripDraft,
+  createStripTextItem,
   materialsToStripDraft,
+  nextOrderFor,
   stripDraftToMaterials,
   summarizeStripDraft,
+  type SelectionTextTarget,
   type StripDraft,
   type StripPhoto,
+  type StripTextItem,
 } from '@core/strip-draft';
 import { buildProjectFromMaterials, composeFirstPageVariants } from '@core/project';
 import { createHeuristicMeasurer, type TextMeasurer } from '@core/typography';
@@ -42,6 +49,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { PagePreview } from '@/components/PagePreview';
+import { RoleStyleEditor } from '@/components/RoleStyleEditor';
 import { StepNav, type WizardStep } from '@/components/StepNav';
 import { createRequestId, requestFromPlugin, startPluginBridge } from './plugin-bridge';
 
@@ -99,18 +107,20 @@ export function App() {
   const summary = useMemo(() => summarizeStripDraft(draft), [draft]);
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? versions[0];
   const activePage = activeVersion?.pages[0];
-
-  const unlockedThrough: WizardStep = versions.length
-    ? 4
-    : summary.ready
-      ? 3
-      : 2;
+  const unlockedThrough: WizardStep = versions.length ? 4 : summary.ready ? 3 : 2;
 
   function patchSettings(patch: Partial<StripDesignSettings>) {
     setSettings((prev) => ({ ...prev, ...patch }));
   }
 
-  async function takeTextFromSelection(target: 'heading' | 'subheading' | 'body' | 'auto') {
+  function updateSingleton(
+    key: 'kicker' | 'heading' | 'subheading' | 'lead' | 'body' | 'runningHeader' | 'folio',
+    patch: Partial<StripTextItem>,
+  ) {
+    setDraft((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+  }
+
+  async function takeTextFromSelection(target: SelectionTextTarget) {
     setBusy(true);
     setStatus('Читаю текстовые слои из выделения…');
     try {
@@ -129,8 +139,8 @@ export function App() {
       setDraft((prev) => assignSelectionTextsToDraft(prev, texts, target));
       setStatus(
         target === 'auto'
-          ? `Взято из выделения: ${texts.length} текст(ов)`
-          : `Поле «${roleLabel(target)}» заполнено из выделения`,
+          ? `Взято из выделения: ${texts.length}`
+          : `Поле «${ROLE_LABELS_RU[target]}» заполнено из выделения`,
       );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка импорта');
@@ -141,7 +151,6 @@ export function App() {
 
   async function takeCaptionFromSelection(photoId: string) {
     setBusy(true);
-    setStatus('Читаю текст для подписи…');
     try {
       const result = await requestFromPlugin({
         type: 'IMPORT_SELECTION',
@@ -155,7 +164,9 @@ export function App() {
       }
       setDraft((prev) => ({
         ...prev,
-        photos: prev.photos.map((p) => (p.id === photoId ? { ...p, caption: text.text } : p)),
+        photos: prev.photos.map((p) =>
+          p.id === photoId ? { ...p, caption: text.text, captionEnabled: true } : p,
+        ),
       }));
       setStatus('Подпись взята из выделения');
     } catch (error) {
@@ -167,7 +178,6 @@ export function App() {
 
   async function importImagesFromSelection() {
     setBusy(true);
-    setStatus('Читаю изображения из выделения…');
     try {
       const result = await requestFromPlugin({
         type: 'IMPORT_SELECTION',
@@ -181,17 +191,25 @@ export function App() {
         setStatus('В выделении нет изображений');
         return;
       }
-      const photos: StripPhoto[] = images.map((img) => ({
-        id: img.id,
-        name: img.name,
-        width: img.width,
-        height: img.height,
-        sourceRef: img.sourceRef,
-        dataUrl: img.dataUrl,
-        caption: img.caption ?? '',
-      }));
-      setDraft((prev) => ({ ...prev, photos: [...prev.photos, ...photos] }));
-      setStatus(`Добавлено изображений: ${photos.length}`);
+      setDraft((prev) => {
+        let order = prev.photos.reduce((m, p) => Math.max(m, p.order), 99);
+        const photos: StripPhoto[] = images.map((img) => ({
+          id: img.id,
+          name: img.name,
+          width: img.width,
+          height: img.height,
+          sourceRef: img.sourceRef,
+          dataUrl: img.dataUrl,
+          caption: img.caption ?? '',
+          captionEnabled: Boolean(img.caption?.trim()),
+          credit: '',
+          creditEnabled: false,
+          enabled: true,
+          order: ++order,
+        }));
+        return { ...prev, photos: [...prev.photos, ...photos] };
+      });
+      setStatus(`Добавлено изображений: ${images.length}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка импорта');
     } finally {
@@ -205,30 +223,36 @@ export function App() {
     try {
       const nextPhotos: StripPhoto[] = [];
       let textChunks = 0;
-
       for (const file of Array.from(fileList)) {
         if (file.type.startsWith('text/') || file.name.endsWith('.md') || file.name.endsWith('.txt')) {
           const text = await file.text();
           setDraft((prev) => {
-            if (!prev.heading.trim() && text.startsWith('#')) {
+            if (!prev.heading.text.trim() && text.startsWith('#')) {
               const lines = text.replace(/\r\n/g, '\n').split('\n');
               const titleLine = lines[0].replace(/^#\s+/, '').trim();
               const body = lines.slice(1).join('\n').trim();
               return {
                 ...prev,
-                heading: prev.heading || titleLine,
-                body: prev.body ? `${prev.body}\n\n${body}` : body,
+                heading: { ...prev.heading, text: prev.heading.text || titleLine, enabled: true },
+                body: {
+                  ...prev.body,
+                  text: prev.body.text ? `${prev.body.text}\n\n${body}` : body,
+                  enabled: true,
+                },
               };
             }
             return {
               ...prev,
-              body: prev.body ? `${prev.body}\n\n${text.trim()}` : text.trim(),
+              body: {
+                ...prev.body,
+                text: prev.body.text ? `${prev.body.text}\n\n${text.trim()}` : text.trim(),
+                enabled: true,
+              },
             };
           });
           textChunks += 1;
           continue;
         }
-
         if (file.type.startsWith('image/')) {
           const dataUrl = await readAsDataUrl(file);
           const size = await probeImage(dataUrl);
@@ -240,16 +264,27 @@ export function App() {
             sourceRef: `file:${file.name}`,
             dataUrl,
             caption: '',
+            captionEnabled: true,
+            credit: '',
+            creditEnabled: false,
+            enabled: true,
+            order: 100 + nextPhotos.length,
           });
         }
       }
-
       if (nextPhotos.length) {
-        setDraft((prev) => ({ ...prev, photos: [...prev.photos, ...nextPhotos] }));
+        setDraft((prev) => {
+          let order = prev.photos.reduce((m, p) => Math.max(m, p.order), 99);
+          return {
+            ...prev,
+            photos: [
+              ...prev.photos,
+              ...nextPhotos.map((p) => ({ ...p, order: ++order })),
+            ],
+          };
+        });
       }
-      setStatus(
-        `Импорт: текст ${textChunks}, фото ${nextPhotos.length}. У фото заполните подписи ниже.`,
-      );
+      setStatus(`Импорт: текст ${textChunks}, фото ${nextPhotos.length}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка чтения файлов');
     } finally {
@@ -264,7 +299,7 @@ export function App() {
     setProject(null);
     setFigmaPreview(null);
     setWarnings([]);
-    setStatus(`Демо: ${demo.charCount} символов, 3 фото с подписями`);
+    setStatus(`Демо: ${demo.charCount} символов, 3 фото`);
     setStep(2);
   }
 
@@ -277,20 +312,9 @@ export function App() {
     setStatus('Материалы очищены');
   }
 
-  function removePhoto(id: string) {
-    setDraft((prev) => ({ ...prev, photos: prev.photos.filter((p) => p.id !== id) }));
-  }
-
-  function updatePhotoCaption(id: string, caption: string) {
-    setDraft((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) => (p.id === id ? { ...p, caption } : p)),
-    }));
-  }
-
   async function composePage(mode: 'replace' | 'append' = 'replace') {
     if (!summary.ready) {
-      setStatus('Нужны заголовок, основной текст и хотя бы одно фото');
+      setStatus('Нужны заголовок, основной текст и хотя бы одно включённое фото');
       setStep(2);
       return;
     }
@@ -307,16 +331,13 @@ export function App() {
         measurer = createBridgeMeasurer();
         measureMode = 'Figma textAutoResize=HEIGHT';
       } else {
-        setStatus(
-          mode === 'append' ? 'Генерирую ещё варианты…' : 'Генерирую варианты полосы…',
-        );
+        setStatus(mode === 'append' ? 'Генерирую ещё варианты…' : 'Генерирую варианты…');
       }
       const result = await composeFirstPageVariants(draftProject, {
         seed: Date.now() % 1_000_000,
         variantCount: 4,
         measurer,
       });
-
       const nextVersions =
         mode === 'append'
           ? [
@@ -327,26 +348,26 @@ export function App() {
               })),
             ]
           : result.versions;
-
       setProject({
         ...result.project,
         versions: nextVersions,
-        activeVersionId: mode === 'append' ? activeVersionId ?? nextVersions[0]?.id : nextVersions[0]?.id,
+        activeVersionId:
+          mode === 'append' ? activeVersionId ?? nextVersions[0]?.id : nextVersions[0]?.id,
       });
       setVersions(nextVersions);
-      if (mode !== 'append' || !activeVersionId) {
-        setActiveVersionId(nextVersions[0]?.id);
-      }
-      setWarnings([
-        ...result.warnings,
-        pluginOnline
-          ? undefined
-          : 'Плагин offline: высоты текста эвристические; в Desktop возможны отличия',
-      ].filter((w): w is string => Boolean(w)));
+      if (mode !== 'append' || !activeVersionId) setActiveVersionId(nextVersions[0]?.id);
+      setWarnings(
+        [
+          ...result.warnings,
+          pluginOnline
+            ? undefined
+            : 'Плагин offline: высоты текста эвристические; в Desktop возможны отличия',
+        ].filter((w): w is string => Boolean(w)),
+      );
       setStatus(
         nextVersions.length
           ? `${mode === 'append' ? 'Добавлено' : 'Готово'}: ${result.versions.length} · всего ${nextVersions.length} · ${measureMode}`
-          : 'Валидных вариантов нет — проверьте материалы и настройки',
+          : 'Валидных вариантов нет',
       );
       if (nextVersions.length) setStep(3);
     } catch (error) {
@@ -362,7 +383,6 @@ export function App() {
       return;
     }
     setBusy(true);
-    setStatus('Экспортирую слои в Figma…');
     try {
       const result = await requestFromPlugin({
         type: 'RENDER_BOOK',
@@ -383,7 +403,6 @@ export function App() {
   async function requestFigmaPreview() {
     if (!project || !activePage) return;
     setBusy(true);
-    setStatus('Точное PNG-превью через Figma…');
     try {
       const result = await requestFromPlugin({
         type: 'EXPORT_PREVIEW',
@@ -393,7 +412,7 @@ export function App() {
       });
       if (result.type !== 'EXPORT_PREVIEW_RESULT') throw new Error('Неожиданный ответ превью');
       setFigmaPreview(`data:image/png;base64,${result.pngBase64}`);
-      setStatus('PNG-превью готово (временный фрейм удалён)');
+      setStatus('PNG-превью готово');
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка превью');
     } finally {
@@ -406,7 +425,7 @@ export function App() {
       <header className="flex items-start justify-between gap-3 border-b border-border px-3 py-3">
         <div className="min-w-0 space-y-1">
           <h1 className="truncate text-base font-semibold tracking-tight">Швейцар</h1>
-          <p className="text-2xs text-muted-foreground">Одна полоса · управление контентом</p>
+          <p className="text-2xs text-muted-foreground">Все сущности полосы · роли и стили</p>
         </div>
         <Badge variant={pluginOnline ? 'default' : 'muted'}>{pluginOnline ? 'online' : 'offline'}</Badge>
       </header>
@@ -418,8 +437,8 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Задайте формат страницы и типографику. Значения по умолчанию — строгая швейцарская
-                вёрстка A4 с PT Sans.
+                Формат страницы и стиль каждой роли: шрифт из локальных гарнитур Figma, начертание,
+                кегль, интерлиньяж, выключка.
               </Hint>
 
               <Field label="Формат страницы">
@@ -442,7 +461,6 @@ export function App() {
                     type="number"
                     min={8}
                     max={40}
-                    step={1}
                     value={settings.marginMm}
                     onChange={(e) => patchSettings({ marginMm: Number(e.target.value) || 19 })}
                   />
@@ -452,50 +470,8 @@ export function App() {
                     type="number"
                     min={2}
                     max={8}
-                    step={1}
                     value={settings.columns}
                     onChange={(e) => patchSettings({ columns: Number(e.target.value) || 4 })}
-                  />
-                </Field>
-              </div>
-
-              <Field label="Гарнитура">
-                <Input
-                  value={settings.fontFamily}
-                  onChange={(e) => patchSettings({ fontFamily: e.target.value })}
-                  placeholder="PT Sans"
-                />
-                <p className="text-2xs text-muted-foreground">
-                  Должна быть установлена в Figma. Иначе сработает fallback Inter/Roboto.
-                </p>
-              </Field>
-
-              <div className="grid grid-cols-3 gap-2">
-                <Field label="Заголовок, pt">
-                  <Input
-                    type="number"
-                    min={12}
-                    max={48}
-                    value={settings.headingSize}
-                    onChange={(e) => patchSettings({ headingSize: Number(e.target.value) || 22 })}
-                  />
-                </Field>
-                <Field label="Текст, pt">
-                  <Input
-                    type="number"
-                    min={8}
-                    max={16}
-                    value={settings.bodySize}
-                    onChange={(e) => patchSettings({ bodySize: Number(e.target.value) || 10 })}
-                  />
-                </Field>
-                <Field label="Подпись, pt">
-                  <Input
-                    type="number"
-                    min={6}
-                    max={12}
-                    value={settings.captionSize}
-                    onChange={(e) => patchSettings({ captionSize: Number(e.target.value) || 8 })}
                   />
                 </Field>
               </div>
@@ -515,6 +491,22 @@ export function App() {
               </Field>
 
               <Separator />
+              <p className="text-xs font-medium">Стили ролей</p>
+              <div className="space-y-2">
+                {TEXT_STYLE_ROLES.map((role) => (
+                  <RoleStyleEditor
+                    key={role}
+                    role={role}
+                    value={settings.styles[role]}
+                    pluginOnline={pluginOnline}
+                    disabled={busy}
+                    onChange={(patch) =>
+                      setSettings((prev) => patchRoleStyle(prev, role as TextStyleRole, patch))
+                    }
+                  />
+                ))}
+              </div>
+
               <div className="flex justify-end">
                 <Button onClick={() => setStep(2)}>
                   Далее: материалы
@@ -529,8 +521,8 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Заполните поля по ролям: заголовок и подписи к фото — отдельно от основного текста.
-                Подпись привязана к своему изображению.
+                У каждой сущности своё поле. Включайте только нужное на полосе. Фактоиды, цитаты и
+                сноски можно добавлять несколько.
               </Hint>
 
               <div className="flex flex-wrap gap-2">
@@ -542,7 +534,7 @@ export function App() {
                   <Trash2 />
                   Очистить
                 </Button>
-                <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium hover:bg-accent hover:text-accent-foreground">
+                <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium hover:bg-accent">
                   <Upload className="size-4" />
                   Файлы
                   <input
@@ -559,65 +551,140 @@ export function App() {
                 </label>
               </div>
 
-              <TextRoleField
-                label="Заголовок"
-                hint="Короткий заголовок полосы"
-                value={draft.heading}
-                onChange={(heading) => setDraft((prev) => ({ ...prev, heading }))}
-                rows={2}
+              <SingletonField
+                item={draft.runningHeader}
+                onChange={(patch) => updateSingleton('runningHeader', patch)}
                 busy={busy}
-                onTakeSelection={() => void takeTextFromSelection('heading')}
                 pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('runningHeader')}
+                rows={1}
               />
-
-              <TextRoleField
-                label="Подзаголовок"
-                hint="Необязательно"
-                value={draft.subheading}
-                onChange={(subheading) => setDraft((prev) => ({ ...prev, subheading }))}
-                rows={2}
+              <SingletonField
+                item={draft.kicker}
+                onChange={(patch) => updateSingleton('kicker', patch)}
                 busy={busy}
-                onTakeSelection={() => void takeTextFromSelection('subheading')}
                 pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('kicker')}
+                rows={1}
               />
-
-              <TextRoleField
-                label="Основной текст"
-                hint="Абзацы полосы"
-                value={draft.body}
-                onChange={(body) => setDraft((prev) => ({ ...prev, body }))}
+              <SingletonField
+                item={draft.heading}
+                onChange={(patch) => updateSingleton('heading', patch)}
+                busy={busy}
+                pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('heading')}
+                rows={2}
+              />
+              <SingletonField
+                item={draft.subheading}
+                onChange={(patch) => updateSingleton('subheading', patch)}
+                busy={busy}
+                pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('subheading')}
+                rows={2}
+              />
+              <SingletonField
+                item={draft.lead}
+                onChange={(patch) => updateSingleton('lead', patch)}
+                busy={busy}
+                pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('lead')}
+                rows={3}
+              />
+              <SingletonField
+                item={draft.body}
+                onChange={(patch) => updateSingleton('body', patch)}
+                busy={busy}
+                pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('body')}
                 rows={6}
+              />
+
+              <MultiList
+                title="Фактоиды"
+                items={draft.facts}
                 busy={busy}
-                onTakeSelection={() => void takeTextFromSelection('body')}
-                pluginOnline={pluginOnline}
+                onAdd={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    facts: [
+                      ...prev.facts,
+                      createStripTextItem('fact', nextOrderFor('fact', prev)),
+                    ],
+                  }))
+                }
+                onChange={(id, patch) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    facts: prev.facts.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+                  }))
+                }
+                onRemove={(id) =>
+                  setDraft((prev) => ({ ...prev, facts: prev.facts.filter((f) => f.id !== id) }))
+                }
+              />
+
+              <MultiList
+                title="Выносные цитаты"
+                items={draft.quotes}
+                busy={busy}
+                onAdd={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    quotes: [
+                      ...prev.quotes,
+                      createStripTextItem('quote', nextOrderFor('quote', prev)),
+                    ],
+                  }))
+                }
+                onChange={(id, patch) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    quotes: prev.quotes.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+                  }))
+                }
+                onRemove={(id) =>
+                  setDraft((prev) => ({ ...prev, quotes: prev.quotes.filter((f) => f.id !== id) }))
+                }
               />
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <Label>Фотографии и подписи</Label>
-                  <div className="flex gap-1">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || !pluginOnline}
-                      onClick={() => void importImagesFromSelection()}
-                    >
-                      <MousePointerClick />
-                      Из выделения
-                    </Button>
-                  </div>
+                  <Label>Изображения, подписи и кредиты</Label>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || !pluginOnline}
+                    onClick={() => void importImagesFromSelection()}
+                  >
+                    <MousePointerClick />
+                    Из выделения
+                  </Button>
                 </div>
-
                 {draft.photos.length === 0 ? (
                   <EmptyState>
-                    Нет фото. Загрузите файлы или возьмите слои с изображениями из выделения Figma.
-                    У каждого фото появится своё поле подписи.
+                    Нет фото. Загрузите файлы или возьмите слои с image fill из выделения.
                   </EmptyState>
                 ) : (
                   <ul className="space-y-3">
                     {draft.photos.map((photo, index) => (
                       <li key={photo.id} className="space-y-2 rounded-md border border-border p-2">
                         <div className="flex items-start gap-2">
+                          <label className="mt-1 flex items-center gap-1 text-2xs">
+                            <input
+                              type="checkbox"
+                              checked={photo.enabled}
+                              onChange={(e) =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  photos: prev.photos.map((p) =>
+                                    p.id === photo.id ? { ...p, enabled: e.target.checked } : p,
+                                  ),
+                                }))
+                              }
+                            />
+                            на полосе
+                          </label>
                           {photo.dataUrl ? (
                             <img
                               src={photo.dataUrl}
@@ -625,11 +692,11 @@ export function App() {
                               className="size-14 shrink-0 rounded object-cover"
                             />
                           ) : (
-                            <div className="flex size-14 shrink-0 items-center justify-center rounded bg-muted">
+                            <div className="flex size-14 items-center justify-center rounded bg-muted">
                               <ImagePlus className="size-4 text-muted-foreground" />
                             </div>
                           )}
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <p className="truncate text-xs font-medium">
                                 Фото {index + 1} · {photo.name}
@@ -637,51 +704,145 @@ export function App() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => removePhoto(photo.id)}
-                                disabled={busy}
+                                onClick={() =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    photos: prev.photos.filter((p) => p.id !== photo.id),
+                                  }))
+                                }
                               >
                                 <Trash2 />
                               </Button>
                             </div>
                             <p className="text-2xs text-muted-foreground">
-                              {Math.round(photo.width)}×{Math.round(photo.height)}
+                              порядок {photo.order} · {Math.round(photo.width)}×
+                              {Math.round(photo.height)}
                             </p>
                           </div>
                         </div>
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <Label htmlFor={`cap-${photo.id}`} className="text-2xs">
-                              Подпись к этому фото
-                            </Label>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy || !pluginOnline}
-                              onClick={() => void takeCaptionFromSelection(photo.id)}
-                            >
-                              <MousePointerClick />
-                              Из выделения
-                            </Button>
-                          </div>
-                          <Textarea
-                            id={`cap-${photo.id}`}
-                            value={photo.caption}
-                            onChange={(e) => updatePhotoCaption(photo.id, e.target.value)}
-                            placeholder="Подпись, связанная с этим изображением…"
-                            rows={2}
-                            disabled={busy}
+                        <label className="flex items-center gap-2 text-2xs">
+                          <input
+                            type="checkbox"
+                            checked={photo.captionEnabled}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                photos: prev.photos.map((p) =>
+                                  p.id === photo.id
+                                    ? { ...p, captionEnabled: e.target.checked }
+                                    : p,
+                                ),
+                              }))
+                            }
                           />
-                        </div>
+                          Подпись к этому фото
+                        </label>
+                        {photo.captionEnabled && (
+                          <div className="space-y-1">
+                            <div className="flex justify-end">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy || !pluginOnline}
+                                onClick={() => void takeCaptionFromSelection(photo.id)}
+                              >
+                                <MousePointerClick />
+                                Из выделения
+                              </Button>
+                            </div>
+                            <Textarea
+                              value={photo.caption}
+                              rows={2}
+                              disabled={busy}
+                              onChange={(e) =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  photos: prev.photos.map((p) =>
+                                    p.id === photo.id ? { ...p, caption: e.target.value } : p,
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                        )}
+                        <label className="flex items-center gap-2 text-2xs">
+                          <input
+                            type="checkbox"
+                            checked={photo.creditEnabled}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                photos: prev.photos.map((p) =>
+                                  p.id === photo.id
+                                    ? { ...p, creditEnabled: e.target.checked }
+                                    : p,
+                                ),
+                              }))
+                            }
+                          />
+                          Кредит
+                        </label>
+                        {photo.creditEnabled && (
+                          <Textarea
+                            value={photo.credit}
+                            rows={1}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                photos: prev.photos.map((p) =>
+                                  p.id === photo.id ? { ...p, credit: e.target.value } : p,
+                                ),
+                              }))
+                            }
+                          />
+                        )}
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
 
+              <MultiList
+                title="Сноски"
+                items={draft.footnotes}
+                busy={busy}
+                onAdd={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    footnotes: [
+                      ...prev.footnotes,
+                      createStripTextItem('footnote', nextOrderFor('footnote', prev)),
+                    ],
+                  }))
+                }
+                onChange={(id, patch) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    footnotes: prev.footnotes.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+                  }))
+                }
+                onRemove={(id) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    footnotes: prev.footnotes.filter((f) => f.id !== id),
+                  }))
+                }
+              />
+
+              <SingletonField
+                item={draft.folio}
+                onChange={(patch) => updateSingleton('folio', patch)}
+                busy={busy}
+                pluginOnline={pluginOnline}
+                onTake={() => void takeTextFromSelection('folio')}
+                rows={1}
+              />
+
               <div className="rounded-md border border-dashed border-border px-3 py-2 text-2xs text-muted-foreground">
-                Сводка: заголовок {summary.hasHeading ? '✓' : '—'} · текст{' '}
-                {summary.hasBody ? '✓' : '—'} · фото {summary.photos} · подписи {summary.captions} ·{' '}
-                {summary.totalChars} символов
+                Заголовок {summary.hasHeading ? '✓' : '—'} · текст {summary.hasBody ? '✓' : '—'} ·
+                фото {summary.photos} · подписи {summary.captions} · доп. {summary.extras} ·{' '}
+                {summary.totalChars} симв.
               </div>
 
               <div className="flex justify-between gap-2">
@@ -689,10 +850,7 @@ export function App() {
                   <ChevronLeft />
                   Назад
                 </Button>
-                <Button
-                  onClick={() => void composePage('replace')}
-                  disabled={busy || !summary.ready}
-                >
+                <Button onClick={() => void composePage('replace')} disabled={busy || !summary.ready}>
                   {busy ? <Loader2 className="animate-spin" /> : <LayoutTemplate />}
                   Сверстать варианты
                 </Button>
@@ -703,15 +861,9 @@ export function App() {
 
         {step === 3 && (
           <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
-            <Hint>
-              Сравните миниатюры и выберите композицию. «Ещё варианты» добавит новые без сброса
-              выбранного.
-            </Hint>
-
+            <Hint>Сравните миниатюры и выберите композицию.</Hint>
             {!versions.length ? (
-              <EmptyState>
-                Вариантов пока нет. Вернитесь к материалам и нажмите «Сверстать варианты».
-              </EmptyState>
+              <EmptyState>Вариантов пока нет — сверстайте на шаге 2.</EmptyState>
             ) : (
               <>
                 <div className="flex flex-wrap gap-2">
@@ -733,7 +885,6 @@ export function App() {
                     Пересобрать
                   </Button>
                 </div>
-
                 {warnings.length > 0 && (
                   <ul className="space-y-1 text-2xs text-muted-foreground">
                     {warnings.map((w) => (
@@ -741,8 +892,7 @@ export function App() {
                     ))}
                   </ul>
                 )}
-
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 overflow-auto">
                   {versions.map((version) => {
                     const page = version.pages[0];
                     const selected = version.id === activeVersion?.id;
@@ -754,7 +904,7 @@ export function App() {
                           setActiveVersionId(version.id);
                           setFigmaPreview(null);
                         }}
-                        className={`overflow-hidden rounded-md border text-left transition-colors ${
+                        className={`overflow-hidden rounded-md border text-left ${
                           selected
                             ? 'border-foreground ring-1 ring-foreground'
                             : 'border-border hover:border-muted-foreground'
@@ -767,7 +917,7 @@ export function App() {
                             className="aspect-[3/4] w-full bg-white"
                           />
                         ) : null}
-                        <div className="flex items-center justify-between gap-1 border-t border-border px-2 py-1">
+                        <div className="flex items-center justify-between border-t border-border px-2 py-1">
                           <span className="truncate text-2xs font-medium">
                             {version.label ?? version.id}
                           </span>
@@ -779,13 +929,11 @@ export function App() {
                     );
                   })}
                 </div>
-
                 <p className="text-2xs text-muted-foreground">
-                  Закрепление (lock) элементов при перегенерации — следующий шаг (см. STATUS.md).
+                  Locks при перегенерации — следующий шаг (STATUS.md).
                 </p>
               </>
             )}
-
             <div className="mt-auto flex justify-between gap-2 pt-2">
               <Button variant="outline" onClick={() => setStep(2)}>
                 <ChevronLeft />
@@ -801,10 +949,7 @@ export function App() {
 
         {step === 4 && (
           <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
-            <Hint>
-              Проверьте выбранный вариант и перенесите его на холст Figma как редактируемые слои.
-            </Hint>
-
+            <Hint>Экспорт создаёт слои с именами по ролям (заголовок, фактоид, цитата…).</Hint>
             {!activeVersion || !project || !activePage ? (
               <EmptyState>Сначала выберите вариант на шаге 3.</EmptyState>
             ) : (
@@ -822,41 +967,30 @@ export function App() {
                     PNG из Figma
                   </Button>
                 </div>
-
                 <p className="text-xs text-muted-foreground">
-                  Выбран: {activeVersion.label ?? activeVersion.id} · сетка {activePage.gridId} ·
-                  оценка {activeVersion.score.total.toFixed(2)}
+                  {activeVersion.label ?? activeVersion.id} · сетка {activePage.gridId} ·{' '}
+                  {activeVersion.score.total.toFixed(2)}
                 </p>
-
                 <ScrollArea className="min-h-0 flex-1 rounded-md border border-border bg-muted/40 p-2">
-                  <div className="space-y-2">
-                    <p className="text-2xs text-muted-foreground">Быстрое SVG-превью</p>
-                    <PagePreview
-                      project={project}
-                      page={activePage}
-                      className="mx-auto max-h-[320px] w-full bg-white shadow-sm"
+                  <PagePreview
+                    project={project}
+                    page={activePage}
+                    className="mx-auto max-h-[320px] w-full bg-white shadow-sm"
+                  />
+                  {figmaPreview && (
+                    <img
+                      src={figmaPreview}
+                      alt="Превью Figma"
+                      className="mx-auto mt-2 max-h-[320px] w-full object-contain"
                     />
-                    {figmaPreview && (
-                      <div className="space-y-1">
-                        <p className="text-2xs text-muted-foreground">Точное PNG через exportAsync</p>
-                        <img
-                          src={figmaPreview}
-                          alt="Превью Figma"
-                          className="mx-auto max-h-[320px] w-full object-contain"
-                        />
-                      </div>
-                    )}
-                  </div>
+                  )}
                 </ScrollArea>
               </>
             )}
-
-            <div className="flex justify-between gap-2">
-              <Button variant="outline" onClick={() => setStep(3)}>
-                <ChevronLeft />
-                Варианты
-              </Button>
-            </div>
+            <Button variant="outline" onClick={() => setStep(3)}>
+              <ChevronLeft />
+              Варианты
+            </Button>
           </div>
         )}
       </div>
@@ -864,12 +998,6 @@ export function App() {
       <footer className="border-t border-border px-3 py-2 text-2xs text-muted-foreground">{status}</footer>
     </div>
   );
-}
-
-function roleLabel(role: 'heading' | 'subheading' | 'body'): string {
-  if (role === 'heading') return 'Заголовок';
-  if (role === 'subheading') return 'Подзаголовок';
-  return 'Основной текст';
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -893,50 +1021,131 @@ function EmptyState({ children }: { children: ReactNode }) {
   );
 }
 
-function TextRoleField({
-  label,
-  hint,
-  value,
+function SingletonField({
+  item,
   onChange,
-  rows,
   busy,
-  onTakeSelection,
   pluginOnline,
+  onTake,
+  rows,
 }: {
-  label: string;
-  hint: string;
-  value: string;
-  onChange: (value: string) => void;
-  rows: number;
+  item: StripTextItem;
+  onChange: (patch: Partial<StripTextItem>) => void;
   busy: boolean;
-  onTakeSelection: () => void;
   pluginOnline: boolean;
+  onTake: () => void;
+  rows: number;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5 rounded-md border border-border p-2">
       <div className="flex items-center justify-between gap-2">
-        <div>
-          <Label>{label}</Label>
-          <p className="text-2xs text-muted-foreground">{hint}</p>
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <input
+            type="checkbox"
+            checked={item.enabled}
+            onChange={(e) => onChange({ enabled: e.target.checked })}
+          />
+          {ROLE_LABELS_RU[item.role]}
+        </label>
+        <div className="flex items-center gap-2">
+          <span className="text-2xs text-muted-foreground">пор. {item.order}</span>
+          <Input
+            className="h-7 w-16"
+            type="number"
+            value={item.order}
+            disabled={busy}
+            onChange={(e) => onChange({ order: Number(e.target.value) || item.order })}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || !pluginOnline}
+            onClick={onTake}
+          >
+            <MousePointerClick />
+            Из выделения
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || !pluginOnline}
-          onClick={onTakeSelection}
-          title={pluginOnline ? 'Взять текст из выделенных текстовых слоёв' : 'Нужен Figma Desktop'}
-        >
-          <MousePointerClick />
-          Из выделения
+      </div>
+      {item.enabled && (
+        <Textarea
+          value={item.text}
+          rows={rows}
+          disabled={busy}
+          placeholder={`Вставьте ${ROLE_LABELS_RU[item.role].toLowerCase()}…`}
+          onChange={(e) => onChange({ text: e.target.value })}
+        />
+      )}
+    </div>
+  );
+}
+
+function MultiList({
+  title,
+  items,
+  busy,
+  onAdd,
+  onChange,
+  onRemove,
+}: {
+  title: string;
+  items: StripTextItem[];
+  busy: boolean;
+  onAdd: () => void;
+  onChange: (id: string, patch: Partial<StripTextItem>) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <Label>{title}</Label>
+        <Button variant="outline" size="sm" disabled={busy} onClick={onAdd}>
+          <Plus />
+          Добавить
         </Button>
       </div>
-      <Textarea
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        rows={rows}
-        placeholder={`Вставьте ${label.toLowerCase()}…`}
-        disabled={busy}
-      />
+      {items.length === 0 ? (
+        <p className="text-2xs text-muted-foreground">Пока нет — добавьте при необходимости.</p>
+      ) : (
+        <ul className="space-y-2">
+          {items.map((item, index) => (
+            <li key={item.id} className="space-y-1 rounded-md border border-border p-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-2xs">
+                  <input
+                    type="checkbox"
+                    checked={item.enabled}
+                    onChange={(e) => onChange(item.id, { enabled: e.target.checked })}
+                  />
+                  {title} {index + 1}
+                </label>
+                <div className="flex items-center gap-1">
+                  <Input
+                    className="h-7 w-16"
+                    type="number"
+                    value={item.order}
+                    disabled={busy}
+                    onChange={(e) =>
+                      onChange(item.id, { order: Number(e.target.value) || item.order })
+                    }
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => onRemove(item.id)}>
+                    <Trash2 />
+                  </Button>
+                </div>
+              </div>
+              {item.enabled && (
+                <Textarea
+                  value={item.text}
+                  rows={2}
+                  disabled={busy}
+                  onChange={(e) => onChange(item.id, { text: e.target.value })}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
