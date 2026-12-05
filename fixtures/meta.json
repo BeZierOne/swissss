@@ -1,0 +1,22 @@
+{
+  "textFile": "sample-chapter.txt",
+  "charCount": 2892,
+  "images": [
+    {
+      "file": "plate-01.png",
+      "width": 900,
+      "height": 1200
+    },
+    {
+      "file": "plate-02.png",
+      "width": 1400,
+      "height": 900
+    },
+    {
+      "file": "plate-03.png",
+      "width": 1100,
+      "height": 1100
+    }
+  ],
+  "captionsFile": "captions.json"
+}

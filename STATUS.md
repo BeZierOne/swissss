@@ -1,29 +1,39 @@
 # STATUS — Швейцар
 
+## UI-библиотека (решение)
+
+**shadcn/ui** (New York) на Tailwind 3 + Radix. Компоненты вендорятся в репозитории. Шрифт IBM Plex Sans и Lucide — из npm, без CDN. Сборка Vite + singlefile совместима с iframe Figma. Светлая/тёмная тема через `figma-light` / `figma-dark`.
+
 ## Этап 1 — рабочий каркас
 
-**Статус:** реализован в коде (сборка и юнит-тесты).
+**Статус:** выполнен (PR этапа 1).
+
+- Каркас TS / React / Vite / esbuild / Vitest / Zod
+- Импорт выделения и файлов, список материалов (RU)
+- Ядро: `schema`, `units`, `content`
+
+## Этап 2 — первая реальная полоса
+
+**Статус:** реализован в коде; `npm install` / `build` / `test` — целевая гарантия агента.
 
 ### Сделано
 
-- Каркас TypeScript / React / Vite / esbuild / Vitest / Zod
-- `manifest.json`, UI iframe, plugin main
-- UI на **shadcn/ui + Tailwind + Radix** (локальные ресурсы, без CDN)
-- Светлая/тёмная тема под классы Figma
-- Импорт выделения и файлов, список материалов (RU)
-- Чистые модули: `schema`, `units`, `content`
-- Сообщения UI↔main с `requestId`
-- README с установкой и импортом
-
-### UI-библиотека (решение)
-
-Выбран **shadcn/ui** (компоненты в `src/ui/components/ui`) на Tailwind 3 и Radix. Сборка Vite + `vite-plugin-singlefile` совместима с iframe Figma. Шрифт IBM Plex Sans и Lucide — из npm.
+- Пресеты сеток (18 шт.), геометрия модулей, span, overlap
+- Пресет `swiss-editorial`, стили heading/body/caption
+- Измерение текста: эвристика для тестов/UI + адаптер Figma (`textAutoResize=HEIGHT`, кэш, fallback шрифтов)
+- Генерация нескольких валидных вариантов полосы (beam/patterns, scoring, diversify)
+- SVG-превью по LayoutBlock и PNG через `exportAsync` (временный фрейм удаляется)
+- Экспорт нативных слоёв (frame / text / rectangle + image fill)
+- Синтетические фикстуры в `fixtures/`
+- Юнит-тесты ядра, включая сценарий «заголовок + 2–3k текста + 3 фото → ≥2 варианта»
 
 ### Не проверено вручную
 
-- Открытие в **Figma Desktop** (в среде агента Desktop нет)
-- Фактический импорт выделения и изображений внутри Figma
-- Визуальная проверка светлой/тёмной темы в iframe Figma
+- Открытие плагина в **Figma Desktop** (Desktop в среде агента нет)
+- Реальное измерение через `figma.loadFontAsync` / временные text-ноды
+- Визуальный экспорт слоёв и PNG-превью внутри Figma
+- Сверка физического размера A4 при PDF-экспорте из Figma
+- Figma MCP: полноценный прогон плагина через MCP недоступен (нет Desktop plugin host); MCP пригоден для файлов Design, не для sandbox-плагина
 
 ### Команды проверки
 
@@ -33,6 +43,6 @@ npm run build
 npm test
 ```
 
-## Этап 2+
+## Этап 3+
 
-Не начат в этой ветке.
+Не начат: пагинация, референс PDF/Figma, locks, словарь команд, стабилизация.

@@ -1,9 +1,11 @@
 /// <reference types="@figma/plugin-typings" />
 import { importSelectionFromFigma } from '../adapters/figma-reference';
+import { createFigmaTextMeasurer } from '../adapters/figma-measure';
+import { exportPagePreviewPng, renderVersionToFigma } from '../adapters/figma-render';
 import { loadProject, saveProject } from '../adapters/storage';
 import type { PluginRequest, PluginResponse } from '../shared/messages';
 
-figma.showUI(__html__, { width: 360, height: 640, themeColors: true });
+figma.showUI(__html__, { width: 380, height: 680, themeColors: true });
 
 figma.ui.onmessage = async (raw: PluginRequest) => {
   try {
@@ -21,23 +23,61 @@ figma.ui.onmessage = async (raw: PluginRequest) => {
         });
         break;
       }
-      case 'MEASURE_TEXT_BATCH':
+      case 'MEASURE_TEXT_BATCH': {
+        const measurer = createFigmaTextMeasurer();
+        const heights = await measurer(
+          raw.items.map((item) => ({
+            id: item.id,
+            text: item.text,
+            width: item.width,
+            style: {
+              family: item.family,
+              style: item.style,
+              size: item.size,
+              lineHeight: item.lineHeight,
+              tracking: item.tracking,
+              align: 'left' as const,
+            },
+          })),
+        );
         respond({
-          type: 'ERROR',
+          type: 'MEASURE_TEXT_BATCH_RESULT',
           requestId: raw.requestId,
-          code: 'NOT_IMPLEMENTED',
-          message: 'Измерение текста будет в этапе 2',
+          heights,
         });
         break;
-      case 'RENDER_BOOK':
-      case 'EXPORT_PREVIEW':
+      }
+      case 'RENDER_BOOK': {
+        const version = raw.project.versions.find((v) => v.id === raw.versionId);
+        if (!version) {
+          respond({
+            type: 'ERROR',
+            requestId: raw.requestId,
+            code: 'VERSION_NOT_FOUND',
+            message: 'Версия не найдена',
+          });
+          break;
+        }
+        const result = await renderVersionToFigma(raw.project, version, raw.mode);
         respond({
-          type: 'ERROR',
+          type: 'RENDER_BOOK_RESULT',
           requestId: raw.requestId,
-          code: 'NOT_IMPLEMENTED',
-          message: 'Рендер и превью будут в этапе 2',
+          version: result.version,
+          nodeIds: result.nodeIds,
+          report: result.report,
         });
         break;
+      }
+      case 'EXPORT_PREVIEW': {
+        const pngBase64 = await exportPagePreviewPng(raw.project, raw.page);
+        respond({
+          type: 'EXPORT_PREVIEW_RESULT',
+          requestId: raw.requestId,
+          pageId: raw.page.id,
+          pngBase64,
+        });
+        break;
+      }
       case 'CANCEL_JOB':
         respond({
           type: 'ERROR',
