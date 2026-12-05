@@ -23,7 +23,7 @@ export function createSwissEditorialDesign(): DesignSystem {
     },
     typeStyles: {
       heading: {
-        family: 'Inter',
+        family: 'PT Sans',
         style: 'Bold',
         size: 22,
         lineHeight: 26,
@@ -31,7 +31,7 @@ export function createSwissEditorialDesign(): DesignSystem {
         align: 'left',
       },
       body: {
-        family: 'Inter',
+        family: 'PT Sans',
         style: 'Regular',
         size: 10,
         lineHeight: 14,
@@ -39,7 +39,7 @@ export function createSwissEditorialDesign(): DesignSystem {
         align: 'justify',
       },
       caption: {
-        family: 'Inter',
+        family: 'PT Sans',
         style: 'Regular',
         size: 8,
         lineHeight: 11,

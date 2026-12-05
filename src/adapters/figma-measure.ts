@@ -2,13 +2,14 @@
 import type { TextMeasureRequest, TextMeasureResult, TextMeasurer } from '../core/typography';
 import { getCachedHeight, measureCacheKey, setCachedHeight } from '../core/typography';
 
+/** PT Sans приоритетен (ТЗ); далее распространённые fallback. */
 const FONT_FALLBACKS: Array<[string, string]> = [
+  ['PT Sans', 'Regular'],
+  ['PT Sans', 'Bold'],
   ['Inter', 'Regular'],
   ['Inter', 'Bold'],
   ['Roboto', 'Regular'],
   ['Roboto', 'Bold'],
-  ['PT Sans', 'Regular'],
-  ['PT Sans', 'Bold'],
 ];
 
 export function createFigmaTextMeasurer(): TextMeasurer {
@@ -22,16 +23,16 @@ export function createFigmaTextMeasurer(): TextMeasurer {
         continue;
       }
 
+      const loaded = await loadFontWithFallback(req.style.family, req.style.style);
       const node = figma.createText();
       try {
-        const loaded = await loadFontWithFallback(req.style.family, req.style.style);
         node.fontName = loaded.fontName;
-        node.characters = req.text || ' ';
         node.fontSize = req.style.size;
         node.lineHeight = { value: req.style.lineHeight, unit: 'PIXELS' };
         node.letterSpacing = { value: req.style.tracking, unit: 'PIXELS' };
+        node.characters = req.text || ' ';
         node.textAutoResize = 'HEIGHT';
-        node.resize(Math.max(1, req.width), req.style.lineHeight);
+        node.resize(Math.max(1, req.width), Math.max(1, req.style.lineHeight));
         const height = node.height;
         setCachedHeight(key, height);
         results.push({ id: req.id, height, usedFallback: loaded.usedFallback });
@@ -47,19 +48,34 @@ async function loadFontWithFallback(
   family: string,
   style: string,
 ): Promise<{ fontName: FontName; usedFallback: boolean }> {
-  const candidates: Array<[string, string]> = [[family, style], ...FONT_FALLBACKS];
+  const styleCandidates = styleIncludesBold(style)
+    ? [style, 'Bold', 'Regular']
+    : [style, 'Regular', 'Bold'];
+
+  const families = [family, ...FONT_FALLBACKS.map(([f]) => f)];
+  const uniqueFamilies = [...new Set(families)];
+
   let usedFallback = false;
-  for (const [f, s] of candidates) {
-    try {
-      const fontName = { family: f, style: s };
-      await figma.loadFontAsync(fontName);
-      if (f !== family || s !== style) usedFallback = true;
-      return { fontName, usedFallback };
-    } catch {
-      usedFallback = true;
+  for (const f of uniqueFamilies) {
+    for (const s of styleCandidates) {
+      try {
+        const fontName = { family: f, style: s };
+        await figma.loadFontAsync(fontName);
+        if (f !== family || s !== style) usedFallback = true;
+        return { fontName, usedFallback };
+      } catch {
+        usedFallback = true;
+      }
     }
   }
+
   const lastResort = { family: 'Inter', style: 'Regular' };
   await figma.loadFontAsync(lastResort);
   return { fontName: lastResort, usedFallback: true };
 }
+
+function styleIncludesBold(style: string): boolean {
+  return /bold|black|heavy/i.test(style);
+}
+
+export { loadFontWithFallback };

@@ -12,7 +12,7 @@ import type { Asset, BookProject, ImportedMaterial, LayoutVersion } from '@core/
 import { createId } from '@core/schema';
 import { materialsToChapter, parsePlainText, summarizeMaterials } from '@core/content';
 import { buildProjectFromMaterials, composeFirstPageVariants } from '@core/project';
-import { createHeuristicMeasurer } from '@core/typography';
+import { createHeuristicMeasurer, type TextMeasurer } from '@core/typography';
 import { createDemoMaterials } from '../presets/demo-fixture';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -211,22 +211,35 @@ export function App() {
       return;
     }
     setBusy(true);
-    setStatus('Генерирую варианты полосы…');
     setFigmaPreview(null);
     try {
       const draft = buildProjectFromMaterials('Учебная полоса', materials, assets);
+      let measurer: TextMeasurer = createHeuristicMeasurer();
+      let measureMode = 'эвристика';
+      if (pluginOnline) {
+        setStatus('Измеряю текст через Figma…');
+        measurer = createBridgeMeasurer();
+        measureMode = 'Figma textAutoResize=HEIGHT';
+      } else {
+        setStatus('Генерирую варианты полосы (эвристика)…');
+      }
       const result = await composeFirstPageVariants(draft, {
         seed: Date.now() % 1_000_000,
         variantCount: 4,
-        measurer: createHeuristicMeasurer(),
+        measurer,
       });
       setProject(result.project);
       setVersions(result.versions);
       setActiveVersionId(result.versions[0]?.id);
-      setWarnings(result.warnings);
+      setWarnings([
+        ...result.warnings,
+        pluginOnline
+          ? undefined
+          : 'Плагин offline: высоты текста эвристические; в Desktop возможны отличия',
+      ].filter((w): w is string => Boolean(w)));
       setStatus(
         result.versions.length
-          ? `Готово: ${result.versions.length} вариант(ов)`
+          ? `Готово: ${result.versions.length} вариант(ов) · измерение: ${measureMode}`
           : 'Валидных вариантов нет',
       );
     } catch (error) {
@@ -471,6 +484,29 @@ export function App() {
       <footer className="border-t border-border px-3 py-2 text-2xs text-muted-foreground">{status}</footer>
     </div>
   );
+}
+
+function createBridgeMeasurer(): TextMeasurer {
+  return async (requests) => {
+    const result = await requestFromPlugin({
+      type: 'MEASURE_TEXT_BATCH',
+      requestId: createRequestId('meas'),
+      items: requests.map((req) => ({
+        id: req.id,
+        text: req.text,
+        width: req.width,
+        family: req.style.family,
+        style: req.style.style,
+        size: req.style.size,
+        lineHeight: req.style.lineHeight,
+        tracking: req.style.tracking,
+      })),
+    });
+    if (result.type !== 'MEASURE_TEXT_BATCH_RESULT') {
+      throw new Error('Неожиданный ответ измерения');
+    }
+    return result.heights;
+  };
 }
 
 function readAsDataUrl(file: File): Promise<string> {

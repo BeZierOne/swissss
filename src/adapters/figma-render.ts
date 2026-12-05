@@ -4,6 +4,8 @@ import { contentBoxForPage } from '../core/grid';
 import { ptToFigmaUnits } from '../core/units';
 import { validatePageLayout } from '../core/validation';
 import { base64ToBytes, bytesToBase64 } from './base64';
+import { loadFontWithFallback } from './figma-measure';
+import { writeNodeMeta } from './plugin-data';
 
 export interface RenderResult {
   version: LayoutVersion;
@@ -48,10 +50,11 @@ async function createPageFrame(
       : `__swissss_preview_${page.id}`;
   frame.resize(ptToFigmaUnits(project.design.page.width), ptToFigmaUnits(project.design.page.height));
   frame.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.paper) }];
+  frame.clipsContent = true;
   frame.x = page.pageIndex * (frame.width + 40);
   frame.y = 0;
-  frame.setPluginData('swissss.pageId', page.id);
-  frame.setPluginData('swissss.versionId', version.id);
+  writeNodeMeta(frame, 'pageId', page.id);
+  writeNodeMeta(frame, 'versionId', version.id);
 
   for (const block of page.blocks) {
     const content = findContent(project, block.contentId);
@@ -68,20 +71,21 @@ async function createPageFrame(
       } else {
         rect.fills = [{ type: 'SOLID', color: { r: 0.85, g: 0.85, b: 0.85 } }];
       }
-      rect.setPluginData('swissss.blockId', block.id);
+      writeNodeMeta(rect, 'blockId', block.id);
       frame.appendChild(rect);
       continue;
     }
 
     const style = block.styleId ? project.design.typeStyles[block.styleId] : undefined;
+    const loaded = await loadFontWithFallback(style?.family ?? 'PT Sans', style?.style ?? 'Regular');
     const textNode = figma.createText();
-    textNode.fontName = await loadFont(style?.family ?? 'Inter', style?.style ?? 'Regular');
+    textNode.fontName = loaded.fontName;
     const fullText = content?.text ?? '';
     const slice = block.textRange ? fullText.slice(block.textRange[0], block.textRange[1]) : fullText;
-    textNode.characters = slice || ' ';
     textNode.fontSize = style?.size ?? 10;
     textNode.lineHeight = { value: style?.lineHeight ?? 14, unit: 'PIXELS' };
     textNode.letterSpacing = { value: style?.tracking ?? 0, unit: 'PIXELS' };
+    textNode.characters = slice || ' ';
     textNode.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.text) }];
     textNode.textAlignHorizontal = mapAlign(style?.align ?? 'left');
     textNode.textAutoResize = 'HEIGHT';
@@ -91,8 +95,13 @@ async function createPageFrame(
       ptToFigmaUnits(block.rect.w),
       ptToFigmaUnits(Math.max(style?.lineHeight ?? 14, block.rect.h)),
     );
+    // Не даём тексту визуально вылезти за заложенный прямоугольник макета
+    if (textNode.height > ptToFigmaUnits(block.rect.h) + 0.5) {
+      textNode.textAutoResize = 'NONE';
+      textNode.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
+    }
     textNode.name = `${block.styleId ?? 'text'} · ${content?.role ?? 'block'}`;
-    textNode.setPluginData('swissss.blockId', block.id);
+    writeNodeMeta(textNode, 'blockId', block.id);
     frame.appendChild(textNode);
   }
 
@@ -145,18 +154,6 @@ function findContent(project: BookProject, contentId: string) {
 function dataUrlToBytes(dataUrl: string): Uint8Array {
   const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
   return base64ToBytes(base64);
-}
-
-async function loadFont(family: string, style: string): Promise<FontName> {
-  try {
-    const fontName = { family, style };
-    await figma.loadFontAsync(fontName);
-    return fontName;
-  } catch {
-    const fallback = { family: 'Inter', style: style.includes('Bold') ? 'Bold' : 'Regular' };
-    await figma.loadFontAsync(fallback);
-    return fallback;
-  }
 }
 
 function mapAlign(align: string): 'LEFT' | 'RIGHT' | 'CENTER' | 'JUSTIFIED' {

@@ -15,7 +15,7 @@ describe('schema', () => {
         baseline: { step: 12, offset: 0 },
         typeStyles: {
           body: {
-            family: 'Inter',
+            family: 'PT Sans',
             style: 'Regular',
             size: 10,
             lineHeight: 14,
