@@ -57,12 +57,35 @@ async function createPageFrame(
   writeNodeMeta(frame, 'pageId', page.id);
   writeNodeMeta(frame, 'versionId', version.id);
 
+  const sectionFrames = new Map<string, FrameNode>();
+
+  const parentFor = (sectionId: string | undefined, sectionTitle: string | undefined): FrameNode => {
+    if (!sectionId) return frame;
+    let group = sectionFrames.get(sectionId);
+    if (!group) {
+      group = figma.createFrame();
+      group.name = sectionTitle?.trim() || `Блок · ${sectionId}`;
+      group.fills = [];
+      group.clipsContent = false;
+      group.resize(frame.width, frame.height);
+      group.x = 0;
+      group.y = 0;
+      frame.appendChild(group);
+      sectionFrames.set(sectionId, group);
+    }
+    return group;
+  };
+
   for (const block of page.blocks) {
     const content = findContent(project, block.contentId);
+    const sectionId = block.sectionId ?? content?.sectionId;
+    const parent = parentFor(sectionId, content?.sectionTitle);
+    const sectionPrefix = content?.sectionTitle ? `${content.sectionTitle} · ` : '';
+
     if (block.styleId === 'image' || content?.role === 'image') {
       const asset = project.assets.find((a) => a.id === content?.assetId || a.id === block.contentId);
       const rect = figma.createRectangle();
-      rect.name = `${ROLE_LAYER_PREFIX_RU.image} · ${asset?.name ?? block.contentId}`;
+      rect.name = `${sectionPrefix}${ROLE_LAYER_PREFIX_RU.image} · ${asset?.name ?? block.contentId}`;
       rect.x = ptToFigmaUnits(block.rect.x);
       rect.y = ptToFigmaUnits(block.rect.y);
       rect.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
@@ -73,7 +96,7 @@ async function createPageFrame(
         rect.fills = [{ type: 'SOLID', color: { r: 0.85, g: 0.85, b: 0.85 } }];
       }
       writeNodeMeta(rect, 'blockId', block.id);
-      frame.appendChild(rect);
+      parent.appendChild(rect);
       continue;
     }
 
@@ -87,7 +110,23 @@ async function createPageFrame(
     textNode.lineHeight = { value: style?.lineHeight ?? 14, unit: 'PIXELS' };
     textNode.letterSpacing = { value: style?.tracking ?? 0, unit: 'PIXELS' };
     textNode.characters = slice || ' ';
-    textNode.fills = [{ type: 'SOLID', color: hexToRgb(project.design.colors.text) }];
+    const role = content?.role ?? block.styleId ?? 'body';
+    const isHeadingInk =
+      role === 'heading' ||
+      role === 'subheading' ||
+      role === 'kicker' ||
+      role === 'fact' ||
+      role === 'quote';
+    textNode.fills = [
+      {
+        type: 'SOLID',
+        color: hexToRgb(
+          isHeadingInk
+            ? project.design.colors.heading ?? project.design.colors.text
+            : project.design.colors.text,
+        ),
+      },
+    ];
     textNode.textAlignHorizontal = mapAlign(style?.align ?? 'left');
     textNode.textAutoResize = 'HEIGHT';
     textNode.x = ptToFigmaUnits(block.rect.x);
@@ -96,21 +135,17 @@ async function createPageFrame(
       ptToFigmaUnits(block.rect.w),
       ptToFigmaUnits(Math.max(style?.lineHeight ?? 14, block.rect.h)),
     );
-    // Не даём тексту визуально вылезти за заложенный прямоугольник макета
     if (textNode.height > ptToFigmaUnits(block.rect.h) + 0.5) {
       textNode.textAutoResize = 'NONE';
       textNode.resize(ptToFigmaUnits(block.rect.w), ptToFigmaUnits(block.rect.h));
     }
-    {
-      const role = content?.role ?? block.styleId ?? 'body';
-      const prefix =
-        role in ROLE_LAYER_PREFIX_RU
-          ? ROLE_LAYER_PREFIX_RU[role as keyof typeof ROLE_LAYER_PREFIX_RU]
-          : role;
-      textNode.name = `${prefix} · ${content?.text?.slice(0, 24) || block.contentId}`;
-    }
+    const prefix =
+      role in ROLE_LAYER_PREFIX_RU
+        ? ROLE_LAYER_PREFIX_RU[role as keyof typeof ROLE_LAYER_PREFIX_RU]
+        : role;
+    textNode.name = `${sectionPrefix}${prefix} · ${content?.text?.slice(0, 24) || block.contentId}`;
     writeNodeMeta(textNode, 'blockId', block.id);
-    frame.appendChild(textNode);
+    parent.appendChild(textNode);
   }
 
   figma.currentPage.appendChild(frame);

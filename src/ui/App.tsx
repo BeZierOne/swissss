@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ImagePlus,
   LayoutTemplate,
   Loader2,
@@ -19,24 +21,23 @@ import {
   DEFAULT_STRIP_DESIGN_SETTINGS,
   DENSITY_LABELS,
   FORMAT_LABELS,
-  patchRoleStyle,
+  patchRoleMetrics,
   type DensityId,
   type PageFormatId,
   type StripDesignSettings,
 } from '@core/design-settings';
 import { ROLE_LABELS_RU, TEXT_STYLE_ROLES, type TextStyleRole } from '@core/roles';
 import {
-  assignSelectionTextsToDraft,
+  assignSelectionToSection,
+  createEmptySection,
   createEmptyStripDraft,
-  createStripTextItem,
   materialsToStripDraft,
-  nextOrderFor,
   stripDraftToMaterials,
   summarizeStripDraft,
+  type ContentSection,
   type SelectionTextTarget,
   type StripDraft,
   type StripPhoto,
-  type StripTextItem,
 } from '@core/strip-draft';
 import { buildProjectFromMaterials, composeFirstPageVariants } from '@core/project';
 import { createHeuristicMeasurer, type TextMeasurer } from '@core/typography';
@@ -48,8 +49,9 @@ import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
+import { FontPicker } from '@/components/FontPicker';
 import { PagePreview } from '@/components/PagePreview';
-import { RoleStyleEditor } from '@/components/RoleStyleEditor';
+import { RoleMetricsEditor } from '@/components/RoleStyleEditor';
 import { StepNav, type WizardStep } from '@/components/StepNav';
 import { createRequestId, requestFromPlugin, startPluginBridge } from './plugin-bridge';
 
@@ -83,10 +85,7 @@ export function App() {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     media.addEventListener('change', syncFigmaTheme);
 
-    void requestFromPlugin({
-      type: 'PING',
-      requestId: createRequestId('ping'),
-    })
+    void requestFromPlugin({ type: 'PING', requestId: createRequestId('ping') })
       .then((res) => {
         if (res.type !== 'PONG') throw new Error('Неожиданный ответ');
         setPluginOnline(true);
@@ -107,22 +106,14 @@ export function App() {
   const summary = useMemo(() => summarizeStripDraft(draft), [draft]);
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? versions[0];
   const activePage = activeVersion?.pages[0];
-  const unlockedThrough: WizardStep = versions.length ? 4 : summary.ready ? 3 : 2;
+  const unlockedThrough: WizardStep = versions.length ? 3 : summary.ready ? 3 : 2;
 
   function patchSettings(patch: Partial<StripDesignSettings>) {
     setSettings((prev) => ({ ...prev, ...patch }));
   }
 
-  function updateSingleton(
-    key: 'kicker' | 'heading' | 'subheading' | 'lead' | 'body' | 'runningHeader' | 'folio',
-    patch: Partial<StripTextItem>,
-  ) {
-    setDraft((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
-  }
-
-  async function takeTextFromSelection(target: SelectionTextTarget) {
+  async function takeText(sectionId: string, target: SelectionTextTarget) {
     setBusy(true);
-    setStatus('Читаю текстовые слои из выделения…');
     try {
       const result = await requestFromPlugin({
         type: 'IMPORT_SELECTION',
@@ -136,12 +127,8 @@ export function App() {
         setStatus('В выделении нет текстовых слоёв');
         return;
       }
-      setDraft((prev) => assignSelectionTextsToDraft(prev, texts, target));
-      setStatus(
-        target === 'auto'
-          ? `Взято из выделения: ${texts.length}`
-          : `Поле «${ROLE_LABELS_RU[target]}» заполнено из выделения`,
-      );
+      setDraft((prev) => assignSelectionToSection(prev, sectionId, target, texts));
+      setStatus(`Поле «${ROLE_LABELS_RU[target]}» заполнено из выделения`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка импорта');
     } finally {
@@ -149,7 +136,7 @@ export function App() {
     }
   }
 
-  async function takeCaptionFromSelection(photoId: string) {
+  async function takeCaption(photoId: string, inSectionId?: string) {
     setBusy(true);
     try {
       const result = await requestFromPlugin({
@@ -164,7 +151,17 @@ export function App() {
       }
       setDraft((prev) => ({
         ...prev,
-        photos: prev.photos.map((p) =>
+        sections: prev.sections.map((section) =>
+          section.id !== inSectionId
+            ? section
+            : {
+                ...section,
+                photos: section.photos.map((p) =>
+                  p.id === photoId ? { ...p, caption: text.text, captionEnabled: true } : p,
+                ),
+              },
+        ),
+        loosePhotos: prev.loosePhotos.map((p) =>
           p.id === photoId ? { ...p, caption: text.text, captionEnabled: true } : p,
         ),
       }));
@@ -176,7 +173,7 @@ export function App() {
     }
   }
 
-  async function importImagesFromSelection() {
+  async function importImages(sectionId?: string) {
     setBusy(true);
     try {
       const result = await requestFromPlugin({
@@ -191,25 +188,29 @@ export function App() {
         setStatus('В выделении нет изображений');
         return;
       }
+      const photos: StripPhoto[] = images.map((img) => ({
+        id: img.id,
+        name: img.name,
+        width: img.width,
+        height: img.height,
+        sourceRef: img.sourceRef,
+        dataUrl: img.dataUrl,
+        caption: img.caption ?? '',
+        captionEnabled: Boolean(img.caption?.trim()),
+        credit: '',
+        creditEnabled: false,
+        enabled: true,
+      }));
       setDraft((prev) => {
-        let order = prev.photos.reduce((m, p) => Math.max(m, p.order), 99);
-        const photos: StripPhoto[] = images.map((img) => ({
-          id: img.id,
-          name: img.name,
-          width: img.width,
-          height: img.height,
-          sourceRef: img.sourceRef,
-          dataUrl: img.dataUrl,
-          caption: img.caption ?? '',
-          captionEnabled: Boolean(img.caption?.trim()),
-          credit: '',
-          creditEnabled: false,
-          enabled: true,
-          order: ++order,
-        }));
-        return { ...prev, photos: [...prev.photos, ...photos] };
+        if (!sectionId) return { ...prev, loosePhotos: [...prev.loosePhotos, ...photos] };
+        return {
+          ...prev,
+          sections: prev.sections.map((s) =>
+            s.id === sectionId ? { ...s, photos: [...s.photos, ...photos] } : s,
+          ),
+        };
       });
-      setStatus(`Добавлено изображений: ${images.length}`);
+      setStatus(`Добавлено изображений: ${photos.length}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Ошибка импорта');
     } finally {
@@ -217,7 +218,7 @@ export function App() {
     }
   }
 
-  async function onFilesSelected(fileList: FileList | null) {
+  async function onFilesSelected(fileList: FileList | null, sectionId?: string) {
     if (!fileList?.length) return;
     setBusy(true);
     try {
@@ -227,27 +228,29 @@ export function App() {
         if (file.type.startsWith('text/') || file.name.endsWith('.md') || file.name.endsWith('.txt')) {
           const text = await file.text();
           setDraft((prev) => {
-            if (!prev.heading.text.trim() && text.startsWith('#')) {
-              const lines = text.replace(/\r\n/g, '\n').split('\n');
-              const titleLine = lines[0].replace(/^#\s+/, '').trim();
-              const body = lines.slice(1).join('\n').trim();
-              return {
-                ...prev,
-                heading: { ...prev.heading, text: prev.heading.text || titleLine, enabled: true },
-                body: {
-                  ...prev.body,
-                  text: prev.body.text ? `${prev.body.text}\n\n${body}` : body,
-                  enabled: true,
-                },
-              };
-            }
+            const targetId = sectionId ?? prev.sections[0]?.id;
             return {
               ...prev,
-              body: {
-                ...prev.body,
-                text: prev.body.text ? `${prev.body.text}\n\n${text.trim()}` : text.trim(),
-                enabled: true,
-              },
+              sections: prev.sections.map((section) => {
+                if (section.id !== targetId) return section;
+                if (!section.heading.trim() && text.startsWith('#')) {
+                  const lines = text.replace(/\r\n/g, '\n').split('\n');
+                  const titleLine = lines[0].replace(/^#\s+/, '').trim();
+                  const body = lines.slice(1).join('\n').trim();
+                  return {
+                    ...section,
+                    heading: section.heading || titleLine,
+                    headingEnabled: true,
+                    body: section.body ? `${section.body}\n\n${body}` : body,
+                    bodyEnabled: true,
+                  };
+                }
+                return {
+                  ...section,
+                  body: section.body ? `${section.body}\n\n${text.trim()}` : text.trim(),
+                  bodyEnabled: true,
+                };
+              }),
             };
           });
           textChunks += 1;
@@ -268,19 +271,17 @@ export function App() {
             credit: '',
             creditEnabled: false,
             enabled: true,
-            order: 100 + nextPhotos.length,
           });
         }
       }
       if (nextPhotos.length) {
         setDraft((prev) => {
-          let order = prev.photos.reduce((m, p) => Math.max(m, p.order), 99);
+          if (!sectionId) return { ...prev, loosePhotos: [...prev.loosePhotos, ...nextPhotos] };
           return {
             ...prev,
-            photos: [
-              ...prev.photos,
-              ...nextPhotos.map((p) => ({ ...p, order: ++order })),
-            ],
+            sections: prev.sections.map((s) =>
+              s.id === sectionId ? { ...s, photos: [...s.photos, ...nextPhotos] } : s,
+            ),
           };
         });
       }
@@ -314,7 +315,7 @@ export function App() {
 
   async function composePage(mode: 'replace' | 'append' = 'replace') {
     if (!summary.ready) {
-      setStatus('Нужны заголовок, основной текст и хотя бы одно включённое фото');
+      setStatus('Нужны заголовок, текст и хотя бы одно фото в блоках');
       setStep(2);
       return;
     }
@@ -420,12 +421,31 @@ export function App() {
     }
   }
 
+  function moveSection(id: string, dir: -1 | 1) {
+    setDraft((prev) => {
+      const sorted = [...prev.sections].sort((a, b) => a.order - b.order);
+      const idx = sorted.findIndex((s) => s.id === id);
+      const swap = idx + dir;
+      if (idx < 0 || swap < 0 || swap >= sorted.length) return prev;
+      const a = sorted[idx];
+      const b = sorted[swap];
+      return {
+        ...prev,
+        sections: prev.sections.map((s) => {
+          if (s.id === a.id) return { ...s, order: b.order };
+          if (s.id === b.id) return { ...s, order: a.order };
+          return s;
+        }),
+      };
+    });
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex items-start justify-between gap-3 border-b border-border px-3 py-3">
         <div className="min-w-0 space-y-1">
           <h1 className="truncate text-base font-semibold tracking-tight">Швейцар</h1>
-          <p className="text-2xs text-muted-foreground">Все сущности полосы · роли и стили</p>
+          <p className="text-2xs text-muted-foreground">Блоки · цвета · два шрифта</p>
         </div>
         <Badge variant={pluginOnline ? 'default' : 'muted'}>{pluginOnline ? 'online' : 'offline'}</Badge>
       </header>
@@ -437,8 +457,8 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Формат страницы и стиль каждой роли: шрифт из локальных гарнитур Figma, начертание,
-                кегль, интерлиньяж, выключка.
+                Формат полосы, цвета издания и два шрифта: для заголовков и для текста. Кегли ролей —
+                в «Дополнительно».
               </Hint>
 
               <Field label="Формат страницы">
@@ -491,21 +511,73 @@ export function App() {
               </Field>
 
               <Separator />
-              <p className="text-xs font-medium">Стили ролей</p>
-              <div className="space-y-2">
-                {TEXT_STYLE_ROLES.map((role) => (
-                  <RoleStyleEditor
-                    key={role}
-                    role={role}
-                    value={settings.styles[role]}
-                    pluginOnline={pluginOnline}
-                    disabled={busy}
-                    onChange={(patch) =>
-                      setSettings((prev) => patchRoleStyle(prev, role as TextStyleRole, patch))
-                    }
-                  />
-                ))}
+              <p className="text-xs font-medium">Цвета</p>
+              <p className="text-2xs text-muted-foreground">
+                Раньше цвета были зафиксированы в пресете. Теперь их можно задать здесь — они
+                применяются к фону страницы, обычному тексту, заголовкам и акценту.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <ColorField
+                  label="Фон"
+                  value={settings.colors.paper}
+                  onChange={(paper) =>
+                    patchSettings({ colors: { ...settings.colors, paper } })
+                  }
+                />
+                <ColorField
+                  label="Текст"
+                  value={settings.colors.text}
+                  onChange={(text) => patchSettings({ colors: { ...settings.colors, text } })}
+                />
+                <ColorField
+                  label="Заголовки"
+                  value={settings.colors.heading}
+                  onChange={(heading) =>
+                    patchSettings({ colors: { ...settings.colors, heading } })
+                  }
+                />
+                <ColorField
+                  label="Акцент"
+                  value={settings.colors.accent}
+                  onChange={(accent) =>
+                    patchSettings({ colors: { ...settings.colors, accent } })
+                  }
+                />
               </div>
+
+              <Separator />
+              <p className="text-xs font-medium">Шрифты</p>
+              <FontPicker
+                label="Шрифт заголовков (рубрика, заголовок, подзаголовок, цитата, фактоид)"
+                value={settings.headingFont}
+                onChange={(headingFont) => patchSettings({ headingFont })}
+                pluginOnline={pluginOnline}
+                disabled={busy}
+              />
+              <FontPicker
+                label="Шрифт текста (лид, основной текст, подписи, кредит, сноски, колонтитул)"
+                value={settings.bodyFont}
+                onChange={(bodyFont) => patchSettings({ bodyFont })}
+                pluginOnline={pluginOnline}
+                disabled={busy}
+              />
+
+              <details className="rounded-md border border-border px-2 py-2">
+                <summary className="cursor-pointer text-xs font-medium">Дополнительно — кегли ролей</summary>
+                <div className="mt-2 space-y-2">
+                  {TEXT_STYLE_ROLES.map((role) => (
+                    <RoleMetricsEditor
+                      key={role}
+                      role={role}
+                      value={settings.metrics[role]}
+                      disabled={busy}
+                      onChange={(patch) =>
+                        setSettings((prev) => patchRoleMetrics(prev, role as TextStyleRole, patch))
+                      }
+                    />
+                  ))}
+                </div>
+              </details>
 
               <div className="flex justify-end">
                 <Button onClick={() => setStep(2)}>
@@ -521,8 +593,8 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                У каждой сущности своё поле. Включайте только нужное на полосе. Фактоиды, цитаты и
-                сноски можно добавлять несколько.
+                Содержимое делится на смысловые блоки: заголовок (+ рубрика/подзаголовок/лид) и текст
+                (+ врезки и фото блока). Можно добавить несколько блоков и менять их порядок.
               </Hint>
 
               <div className="flex flex-wrap gap-2">
@@ -534,315 +606,116 @@ export function App() {
                   <Trash2 />
                   Очистить
                 </Button>
-                <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium hover:bg-accent">
-                  <Upload className="size-4" />
-                  Файлы
-                  <input
-                    type="file"
-                    className="sr-only"
-                    multiple
-                    accept=".txt,.md,text/plain,text/markdown,image/jpeg,image/png,image/webp"
-                    onChange={(e) => {
-                      void onFilesSelected(e.target.files);
-                      e.target.value = '';
-                    }}
-                    disabled={busy}
-                  />
-                </label>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      sections: [
+                        ...prev.sections,
+                        createEmptySection(
+                          (prev.sections.reduce((m, s) => Math.max(m, s.order), 0) || 0) + 10,
+                          `Блок ${prev.sections.length + 1}`,
+                        ),
+                      ],
+                    }))
+                  }
+                >
+                  <Plus />
+                  Блок
+                </Button>
               </div>
 
-              <SingletonField
-                item={draft.runningHeader}
-                onChange={(patch) => updateSingleton('runningHeader', patch)}
+              <ChromeFields
+                draft={draft}
+                setDraft={setDraft}
                 busy={busy}
                 pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('runningHeader')}
-                rows={1}
-              />
-              <SingletonField
-                item={draft.kicker}
-                onChange={(patch) => updateSingleton('kicker', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('kicker')}
-                rows={1}
-              />
-              <SingletonField
-                item={draft.heading}
-                onChange={(patch) => updateSingleton('heading', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('heading')}
-                rows={2}
-              />
-              <SingletonField
-                item={draft.subheading}
-                onChange={(patch) => updateSingleton('subheading', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('subheading')}
-                rows={2}
-              />
-              <SingletonField
-                item={draft.lead}
-                onChange={(patch) => updateSingleton('lead', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('lead')}
-                rows={3}
-              />
-              <SingletonField
-                item={draft.body}
-                onChange={(patch) => updateSingleton('body', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('body')}
-                rows={6}
+                onTake={(target) => void takeText(draft.sections[0]?.id ?? '', target)}
               />
 
-              <MultiList
-                title="Фактоиды"
-                items={draft.facts}
-                busy={busy}
-                onAdd={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    facts: [
-                      ...prev.facts,
-                      createStripTextItem('fact', nextOrderFor('fact', prev)),
-                    ],
-                  }))
-                }
-                onChange={(id, patch) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    facts: prev.facts.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-                  }))
-                }
-                onRemove={(id) =>
-                  setDraft((prev) => ({ ...prev, facts: prev.facts.filter((f) => f.id !== id) }))
-                }
-              />
-
-              <MultiList
-                title="Выносные цитаты"
-                items={draft.quotes}
-                busy={busy}
-                onAdd={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    quotes: [
-                      ...prev.quotes,
-                      createStripTextItem('quote', nextOrderFor('quote', prev)),
-                    ],
-                  }))
-                }
-                onChange={(id, patch) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    quotes: prev.quotes.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-                  }))
-                }
-                onRemove={(id) =>
-                  setDraft((prev) => ({ ...prev, quotes: prev.quotes.filter((f) => f.id !== id) }))
-                }
-              />
+              {[...draft.sections]
+                .sort((a, b) => a.order - b.order)
+                .map((section, index) => (
+                  <SectionCard
+                    key={section.id}
+                    section={section}
+                    index={index}
+                    busy={busy}
+                    pluginOnline={pluginOnline}
+                    onChange={(patch) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        sections: prev.sections.map((s) =>
+                          s.id === section.id ? { ...s, ...patch } : s,
+                        ),
+                      }))
+                    }
+                    onRemove={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        sections:
+                          prev.sections.length <= 1
+                            ? prev.sections
+                            : prev.sections.filter((s) => s.id !== section.id),
+                      }))
+                    }
+                    onMoveUp={() => moveSection(section.id, -1)}
+                    onMoveDown={() => moveSection(section.id, 1)}
+                    onTake={(target) => void takeText(section.id, target)}
+                    onImportImages={() => void importImages(section.id)}
+                    onFiles={(files) => void onFilesSelected(files, section.id)}
+                    onCaption={(photoId) => void takeCaption(photoId, section.id)}
+                  />
+                ))}
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label>Изображения, подписи и кредиты</Label>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy || !pluginOnline}
-                    onClick={() => void importImagesFromSelection()}
-                  >
-                    <MousePointerClick />
-                    Из выделения
-                  </Button>
+                <div className="flex items-center justify-between">
+                  <Label>Фото вне блоков</Label>
+                  <div className="flex gap-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !pluginOnline}
+                      onClick={() => void importImages()}
+                    >
+                      <MousePointerClick />
+                      Из выделения
+                    </Button>
+                    <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-input px-2 text-xs">
+                      <Upload className="size-4" />
+                      Файлы
+                      <input
+                        type="file"
+                        className="sr-only"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => {
+                          void onFilesSelected(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
-                {draft.photos.length === 0 ? (
-                  <EmptyState>
-                    Нет фото. Загрузите файлы или возьмите слои с image fill из выделения.
-                  </EmptyState>
+                {draft.loosePhotos.length === 0 ? (
+                  <p className="text-2xs text-muted-foreground">Нет отдельных фото.</p>
                 ) : (
-                  <ul className="space-y-3">
-                    {draft.photos.map((photo, index) => (
-                      <li key={photo.id} className="space-y-2 rounded-md border border-border p-2">
-                        <div className="flex items-start gap-2">
-                          <label className="mt-1 flex items-center gap-1 text-2xs">
-                            <input
-                              type="checkbox"
-                              checked={photo.enabled}
-                              onChange={(e) =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  photos: prev.photos.map((p) =>
-                                    p.id === photo.id ? { ...p, enabled: e.target.checked } : p,
-                                  ),
-                                }))
-                              }
-                            />
-                            на полосе
-                          </label>
-                          {photo.dataUrl ? (
-                            <img
-                              src={photo.dataUrl}
-                              alt=""
-                              className="size-14 shrink-0 rounded object-cover"
-                            />
-                          ) : (
-                            <div className="flex size-14 items-center justify-center rounded bg-muted">
-                              <ImagePlus className="size-4 text-muted-foreground" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="truncate text-xs font-medium">
-                                Фото {index + 1} · {photo.name}
-                              </p>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() =>
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    photos: prev.photos.filter((p) => p.id !== photo.id),
-                                  }))
-                                }
-                              >
-                                <Trash2 />
-                              </Button>
-                            </div>
-                            <p className="text-2xs text-muted-foreground">
-                              порядок {photo.order} · {Math.round(photo.width)}×
-                              {Math.round(photo.height)}
-                            </p>
-                          </div>
-                        </div>
-                        <label className="flex items-center gap-2 text-2xs">
-                          <input
-                            type="checkbox"
-                            checked={photo.captionEnabled}
-                            onChange={(e) =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                photos: prev.photos.map((p) =>
-                                  p.id === photo.id
-                                    ? { ...p, captionEnabled: e.target.checked }
-                                    : p,
-                                ),
-                              }))
-                            }
-                          />
-                          Подпись к этому фото
-                        </label>
-                        {photo.captionEnabled && (
-                          <div className="space-y-1">
-                            <div className="flex justify-end">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={busy || !pluginOnline}
-                                onClick={() => void takeCaptionFromSelection(photo.id)}
-                              >
-                                <MousePointerClick />
-                                Из выделения
-                              </Button>
-                            </div>
-                            <Textarea
-                              value={photo.caption}
-                              rows={2}
-                              disabled={busy}
-                              onChange={(e) =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  photos: prev.photos.map((p) =>
-                                    p.id === photo.id ? { ...p, caption: e.target.value } : p,
-                                  ),
-                                }))
-                              }
-                            />
-                          </div>
-                        )}
-                        <label className="flex items-center gap-2 text-2xs">
-                          <input
-                            type="checkbox"
-                            checked={photo.creditEnabled}
-                            onChange={(e) =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                photos: prev.photos.map((p) =>
-                                  p.id === photo.id
-                                    ? { ...p, creditEnabled: e.target.checked }
-                                    : p,
-                                ),
-                              }))
-                            }
-                          />
-                          Кредит
-                        </label>
-                        {photo.creditEnabled && (
-                          <Textarea
-                            value={photo.credit}
-                            rows={1}
-                            disabled={busy}
-                            onChange={(e) =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                photos: prev.photos.map((p) =>
-                                  p.id === photo.id ? { ...p, credit: e.target.value } : p,
-                                ),
-                              }))
-                            }
-                          />
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+                  <PhotoList
+                    photos={draft.loosePhotos}
+                    busy={busy}
+                    pluginOnline={pluginOnline}
+                    onChange={(photos) => setDraft((prev) => ({ ...prev, loosePhotos: photos }))}
+                    onCaption={(id) => void takeCaption(id)}
+                  />
                 )}
               </div>
 
-              <MultiList
-                title="Сноски"
-                items={draft.footnotes}
-                busy={busy}
-                onAdd={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    footnotes: [
-                      ...prev.footnotes,
-                      createStripTextItem('footnote', nextOrderFor('footnote', prev)),
-                    ],
-                  }))
-                }
-                onChange={(id, patch) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    footnotes: prev.footnotes.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-                  }))
-                }
-                onRemove={(id) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    footnotes: prev.footnotes.filter((f) => f.id !== id),
-                  }))
-                }
-              />
-
-              <SingletonField
-                item={draft.folio}
-                onChange={(patch) => updateSingleton('folio', patch)}
-                busy={busy}
-                pluginOnline={pluginOnline}
-                onTake={() => void takeTextFromSelection('folio')}
-                rows={1}
-              />
-
               <div className="rounded-md border border-dashed border-border px-3 py-2 text-2xs text-muted-foreground">
-                Заголовок {summary.hasHeading ? '✓' : '—'} · текст {summary.hasBody ? '✓' : '—'} ·
-                фото {summary.photos} · подписи {summary.captions} · доп. {summary.extras} ·{' '}
-                {summary.totalChars} симв.
+                Блоков {summary.sections} · заголовок {summary.hasHeading ? '✓' : '—'} · текст{' '}
+                {summary.hasBody ? '✓' : '—'} · фото {summary.photos} · {summary.totalChars} симв.
               </div>
 
               <div className="flex justify-between gap-2">
@@ -861,7 +734,7 @@ export function App() {
 
         {step === 3 && (
           <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
-            <Hint>Сравните миниатюры и выберите композицию.</Hint>
+            <Hint>Выберите вариант и сразу экспортируйте его в Figma.</Hint>
             {!versions.length ? (
               <EmptyState>Вариантов пока нет — сверстайте на шаге 2.</EmptyState>
             ) : (
@@ -884,7 +757,31 @@ export function App() {
                   >
                     Пересобрать
                   </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy || !pluginOnline || !activeVersion}
+                    onClick={() => void exportToFigma()}
+                  >
+                    {busy ? <Loader2 className="animate-spin" /> : <LayoutTemplate />}
+                    Экспортировать в Figma
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || !pluginOnline || !activePage}
+                    onClick={() => void requestFigmaPreview()}
+                  >
+                    PNG из Figma
+                  </Button>
                 </div>
+
+                {activeVersion && (
+                  <p className="text-xs text-muted-foreground">
+                    Выбран: {activeVersion.label ?? activeVersion.id} · оценка{' '}
+                    {activeVersion.score.total.toFixed(2)}
+                  </p>
+                )}
+
                 {warnings.length > 0 && (
                   <ul className="space-y-1 text-2xs text-muted-foreground">
                     {warnings.map((w) => (
@@ -892,7 +789,8 @@ export function App() {
                     ))}
                   </ul>
                 )}
-                <div className="grid grid-cols-2 gap-2 overflow-auto">
+
+                <div className="grid min-h-0 flex-1 grid-cols-2 gap-2 overflow-auto">
                   {versions.map((version) => {
                     const page = version.pages[0];
                     const selected = version.id === activeVersion?.id;
@@ -929,67 +827,28 @@ export function App() {
                     );
                   })}
                 </div>
-                <p className="text-2xs text-muted-foreground">
-                  Locks при перегенерации — следующий шаг (STATUS.md).
-                </p>
-              </>
-            )}
-            <div className="mt-auto flex justify-between gap-2 pt-2">
-              <Button variant="outline" onClick={() => setStep(2)}>
-                <ChevronLeft />
-                Материалы
-              </Button>
-              <Button onClick={() => setStep(4)} disabled={!activeVersion}>
-                К экспорту
-                <ChevronRight />
-              </Button>
-            </div>
-          </div>
-        )}
 
-        {step === 4 && (
-          <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-3">
-            <Hint>Экспорт создаёт слои с именами по ролям (заголовок, фактоид, цитата…).</Hint>
-            {!activeVersion || !project || !activePage ? (
-              <EmptyState>Сначала выберите вариант на шаге 3.</EmptyState>
-            ) : (
-              <>
-                <div className="flex flex-wrap gap-2">
-                  <Button onClick={() => void exportToFigma()} disabled={busy || !pluginOnline}>
-                    {busy ? <Loader2 className="animate-spin" /> : <LayoutTemplate />}
-                    Экспорт в Figma
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => void requestFigmaPreview()}
-                    disabled={busy || !pluginOnline}
-                  >
-                    PNG из Figma
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {activeVersion.label ?? activeVersion.id} · сетка {activePage.gridId} ·{' '}
-                  {activeVersion.score.total.toFixed(2)}
-                </p>
-                <ScrollArea className="min-h-0 flex-1 rounded-md border border-border bg-muted/40 p-2">
-                  <PagePreview
-                    project={project}
-                    page={activePage}
-                    className="mx-auto max-h-[320px] w-full bg-white shadow-sm"
-                  />
-                  {figmaPreview && (
-                    <img
-                      src={figmaPreview}
-                      alt="Превью Figma"
-                      className="mx-auto mt-2 max-h-[320px] w-full object-contain"
+                {project && activePage && (
+                  <ScrollArea className="max-h-40 rounded-md border border-border bg-muted/40 p-2">
+                    <PagePreview
+                      project={project}
+                      page={activePage}
+                      className="mx-auto max-h-36 w-full bg-white"
                     />
-                  )}
-                </ScrollArea>
+                    {figmaPreview && (
+                      <img
+                        src={figmaPreview}
+                        alt="Превью Figma"
+                        className="mx-auto mt-2 max-h-36 w-full object-contain"
+                      />
+                    )}
+                  </ScrollArea>
+                )}
               </>
             )}
-            <Button variant="outline" onClick={() => setStep(3)}>
+            <Button variant="outline" onClick={() => setStep(2)}>
               <ChevronLeft />
-              Варианты
+              Материалы
             </Button>
           </div>
         )}
@@ -1021,132 +880,472 @@ function EmptyState({ children }: { children: ReactNode }) {
   );
 }
 
-function SingletonField({
-  item,
+function ColorField({
+  label,
+  value,
   onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <Label className="text-2xs">{label}</Label>
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          value={normalizeHex(value)}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-8 w-10 cursor-pointer rounded border border-input bg-background"
+        />
+        <Input value={value} onChange={(e) => onChange(e.target.value)} className="font-mono text-xs" />
+      </div>
+    </div>
+  );
+}
+
+function normalizeHex(value: string): string {
+  return /^#[0-9a-fA-F]{6}$/.test(value) ? value : '#161616';
+}
+
+function ChromeFields({
+  draft,
+  setDraft,
   busy,
   pluginOnline,
   onTake,
-  rows,
 }: {
-  item: StripTextItem;
-  onChange: (patch: Partial<StripTextItem>) => void;
+  draft: StripDraft;
+  setDraft: (fn: (prev: StripDraft) => StripDraft) => void;
   busy: boolean;
   pluginOnline: boolean;
-  onTake: () => void;
-  rows: number;
+  onTake: (target: SelectionTextTarget) => void;
 }) {
   return (
-    <div className="space-y-1.5 rounded-md border border-border p-2">
-      <div className="flex items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-xs font-medium">
-          <input
-            type="checkbox"
-            checked={item.enabled}
-            onChange={(e) => onChange({ enabled: e.target.checked })}
-          />
-          {ROLE_LABELS_RU[item.role]}
-        </label>
-        <div className="flex items-center gap-2">
-          <span className="text-2xs text-muted-foreground">пор. {item.order}</span>
+    <div className="space-y-2 rounded-md border border-border p-2">
+      <p className="text-xs font-medium">Колонтитул и номер страницы</p>
+      <label className="flex items-center gap-2 text-2xs">
+        <input
+          type="checkbox"
+          checked={draft.runningHeaderEnabled}
+          onChange={(e) => setDraft((prev) => ({ ...prev, runningHeaderEnabled: e.target.checked }))}
+        />
+        Колонтитул
+      </label>
+      {draft.runningHeaderEnabled && (
+        <div className="flex gap-2">
           <Input
-            className="h-7 w-16"
-            type="number"
-            value={item.order}
+            value={draft.runningHeader}
             disabled={busy}
-            onChange={(e) => onChange({ order: Number(e.target.value) || item.order })}
+            onChange={(e) => setDraft((prev) => ({ ...prev, runningHeader: e.target.value }))}
           />
           <Button
             variant="outline"
             size="sm"
             disabled={busy || !pluginOnline}
-            onClick={onTake}
+            onClick={() => onTake('runningHeader')}
           >
             <MousePointerClick />
-            Из выделения
           </Button>
         </div>
-      </div>
-      {item.enabled && (
-        <Textarea
-          value={item.text}
-          rows={rows}
+      )}
+      <label className="flex items-center gap-2 text-2xs">
+        <input
+          type="checkbox"
+          checked={draft.folioEnabled}
+          onChange={(e) => setDraft((prev) => ({ ...prev, folioEnabled: e.target.checked }))}
+        />
+        Номер страницы
+      </label>
+      {draft.folioEnabled && (
+        <Input
+          value={draft.folio}
           disabled={busy}
-          placeholder={`Вставьте ${ROLE_LABELS_RU[item.role].toLowerCase()}…`}
-          onChange={(e) => onChange({ text: e.target.value })}
+          onChange={(e) => setDraft((prev) => ({ ...prev, folio: e.target.value }))}
         />
       )}
     </div>
   );
 }
 
-function MultiList({
+function SectionCard({
+  section,
+  index,
+  busy,
+  pluginOnline,
+  onChange,
+  onRemove,
+  onMoveUp,
+  onMoveDown,
+  onTake,
+  onImportImages,
+  onFiles,
+  onCaption,
+}: {
+  section: ContentSection;
+  index: number;
+  busy: boolean;
+  pluginOnline: boolean;
+  onChange: (patch: Partial<ContentSection>) => void;
+  onRemove: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onTake: (target: SelectionTextTarget) => void;
+  onImportImages: () => void;
+  onFiles: (files: FileList | null) => void;
+  onCaption: (photoId: string) => void;
+}) {
+  return (
+    <div className="space-y-2 rounded-md border border-border p-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <input
+            type="checkbox"
+            checked={section.enabled}
+            onChange={(e) => onChange({ enabled: e.target.checked })}
+          />
+          <Input
+            className="h-7"
+            value={section.title}
+            disabled={busy}
+            onChange={(e) => onChange({ title: e.target.value })}
+          />
+        </label>
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="sm" onClick={onMoveUp}>
+            <ChevronUp />
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onMoveDown}>
+            <ChevronDown />
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onRemove}>
+            <Trash2 />
+          </Button>
+        </div>
+      </div>
+      <p className="text-2xs text-muted-foreground">Блок {index + 1} · порядок {section.order}</p>
+
+      {section.enabled && (
+        <>
+          <SectionField
+            label={ROLE_LABELS_RU.kicker}
+            enabled={section.kickerEnabled}
+            onEnabled={(kickerEnabled) => onChange({ kickerEnabled })}
+            value={section.kicker}
+            onValue={(kicker) => onChange({ kicker })}
+            rows={1}
+            busy={busy}
+            pluginOnline={pluginOnline}
+            onTake={() => onTake('kicker')}
+          />
+          <SectionField
+            label={ROLE_LABELS_RU.heading}
+            enabled={section.headingEnabled}
+            onEnabled={(headingEnabled) => onChange({ headingEnabled })}
+            value={section.heading}
+            onValue={(heading) => onChange({ heading })}
+            rows={2}
+            busy={busy}
+            pluginOnline={pluginOnline}
+            onTake={() => onTake('heading')}
+          />
+          <SectionField
+            label={ROLE_LABELS_RU.subheading}
+            enabled={section.subheadingEnabled}
+            onEnabled={(subheadingEnabled) => onChange({ subheadingEnabled })}
+            value={section.subheading}
+            onValue={(subheading) => onChange({ subheading })}
+            rows={2}
+            busy={busy}
+            pluginOnline={pluginOnline}
+            onTake={() => onTake('subheading')}
+          />
+          <SectionField
+            label={ROLE_LABELS_RU.lead}
+            enabled={section.leadEnabled}
+            onEnabled={(leadEnabled) => onChange({ leadEnabled })}
+            value={section.lead}
+            onValue={(lead) => onChange({ lead })}
+            rows={2}
+            busy={busy}
+            pluginOnline={pluginOnline}
+            onTake={() => onTake('lead')}
+          />
+          <SectionField
+            label={ROLE_LABELS_RU.body}
+            enabled={section.bodyEnabled}
+            onEnabled={(bodyEnabled) => onChange({ bodyEnabled })}
+            value={section.body}
+            onValue={(body) => onChange({ body })}
+            rows={5}
+            busy={busy}
+            pluginOnline={pluginOnline}
+            onTake={() => onTake('body')}
+          />
+
+          <MiniList
+            title="Фактоиды"
+            items={section.facts}
+            busy={busy}
+            onAdd={() =>
+              onChange({
+                facts: [...section.facts, { id: createId('fact'), text: '', enabled: true }],
+              })
+            }
+            onChange={(facts) => onChange({ facts })}
+          />
+          <MiniList
+            title="Выносные цитаты"
+            items={section.quotes}
+            busy={busy}
+            onAdd={() =>
+              onChange({
+                quotes: [...section.quotes, { id: createId('quote'), text: '', enabled: true }],
+              })
+            }
+            onChange={(quotes) => onChange({ quotes })}
+          />
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-2xs">Фото блока</Label>
+              <div className="flex gap-1">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || !pluginOnline}
+                  onClick={onImportImages}
+                >
+                  <MousePointerClick />
+                </Button>
+                <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-input px-2 text-2xs">
+                  <Upload className="size-3.5" />
+                  <input
+                    type="file"
+                    className="sr-only"
+                    multiple
+                    accept="image/jpeg,image/png,image/webp,.txt,.md"
+                    onChange={(e) => {
+                      onFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+            <PhotoList
+              photos={section.photos}
+              busy={busy}
+              pluginOnline={pluginOnline}
+              onChange={(photos) => onChange({ photos })}
+              onCaption={onCaption}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SectionField({
+  label,
+  enabled,
+  onEnabled,
+  value,
+  onValue,
+  rows,
+  busy,
+  pluginOnline,
+  onTake,
+}: {
+  label: string;
+  enabled: boolean;
+  onEnabled: (v: boolean) => void;
+  value: string;
+  onValue: (v: string) => void;
+  rows: number;
+  busy: boolean;
+  pluginOnline: boolean;
+  onTake: () => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex items-center gap-2 text-2xs font-medium">
+          <input type="checkbox" checked={enabled} onChange={(e) => onEnabled(e.target.checked)} />
+          {label}
+        </label>
+        <Button variant="ghost" size="sm" disabled={busy || !pluginOnline} onClick={onTake}>
+          <MousePointerClick />
+        </Button>
+      </div>
+      {enabled && (
+        <Textarea
+          value={value}
+          rows={rows}
+          disabled={busy}
+          onChange={(e) => onValue(e.target.value)}
+        />
+      )}
+    </div>
+  );
+}
+
+function MiniList({
   title,
   items,
   busy,
   onAdd,
   onChange,
-  onRemove,
 }: {
   title: string;
-  items: StripTextItem[];
+  items: Array<{ id: string; text: string; enabled: boolean }>;
   busy: boolean;
   onAdd: () => void;
-  onChange: (id: string, patch: Partial<StripTextItem>) => void;
-  onRemove: (id: string) => void;
+  onChange: (items: Array<{ id: string; text: string; enabled: boolean }>) => void;
 }) {
   return (
-    <div className="space-y-2">
+    <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <Label>{title}</Label>
+        <Label className="text-2xs">{title}</Label>
         <Button variant="outline" size="sm" disabled={busy} onClick={onAdd}>
           <Plus />
-          Добавить
         </Button>
       </div>
-      {items.length === 0 ? (
-        <p className="text-2xs text-muted-foreground">Пока нет — добавьте при необходимости.</p>
-      ) : (
-        <ul className="space-y-2">
-          {items.map((item, index) => (
-            <li key={item.id} className="space-y-1 rounded-md border border-border p-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-2xs">
-                  <input
-                    type="checkbox"
-                    checked={item.enabled}
-                    onChange={(e) => onChange(item.id, { enabled: e.target.checked })}
-                  />
-                  {title} {index + 1}
-                </label>
-                <div className="flex items-center gap-1">
-                  <Input
-                    className="h-7 w-16"
-                    type="number"
-                    value={item.order}
+      {items.map((item) => (
+        <div key={item.id} className="space-y-1 rounded border border-border/70 p-1.5">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-2 text-2xs">
+              <input
+                type="checkbox"
+                checked={item.enabled}
+                onChange={(e) =>
+                  onChange(
+                    items.map((x) => (x.id === item.id ? { ...x, enabled: e.target.checked } : x)),
+                  )
+                }
+              />
+              на полосе
+            </label>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onChange(items.filter((x) => x.id !== item.id))}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+          {item.enabled && (
+            <Textarea
+              rows={2}
+              value={item.text}
+              disabled={busy}
+              onChange={(e) =>
+                onChange(items.map((x) => (x.id === item.id ? { ...x, text: e.target.value } : x)))
+              }
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PhotoList({
+  photos,
+  busy,
+  pluginOnline,
+  onChange,
+  onCaption,
+}: {
+  photos: StripPhoto[];
+  busy: boolean;
+  pluginOnline: boolean;
+  onChange: (photos: StripPhoto[]) => void;
+  onCaption: (id: string) => void;
+}) {
+  if (!photos.length) {
+    return <p className="text-2xs text-muted-foreground">Нет фото.</p>;
+  }
+  return (
+    <ul className="space-y-2">
+      {photos.map((photo) => (
+        <li key={photo.id} className="space-y-1 rounded border border-border/70 p-1.5">
+          <div className="flex items-start gap-2">
+            <label className="mt-1 flex items-center gap-1 text-2xs">
+              <input
+                type="checkbox"
+                checked={photo.enabled}
+                onChange={(e) =>
+                  onChange(
+                    photos.map((p) => (p.id === photo.id ? { ...p, enabled: e.target.checked } : p)),
+                  )
+                }
+              />
+            </label>
+            {photo.dataUrl ? (
+              <img src={photo.dataUrl} alt="" className="size-12 rounded object-cover" />
+            ) : (
+              <div className="flex size-12 items-center justify-center rounded bg-muted">
+                <ImagePlus className="size-4 text-muted-foreground" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <p className="truncate text-2xs font-medium">{photo.name}</p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onChange(photos.filter((p) => p.id !== photo.id))}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+              <label className="flex items-center gap-1 text-2xs">
+                <input
+                  type="checkbox"
+                  checked={photo.captionEnabled}
+                  onChange={(e) =>
+                    onChange(
+                      photos.map((p) =>
+                        p.id === photo.id ? { ...p, captionEnabled: e.target.checked } : p,
+                      ),
+                    )
+                  }
+                />
+                Подпись
+              </label>
+              {photo.captionEnabled && (
+                <div className="space-y-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy || !pluginOnline}
+                    onClick={() => onCaption(photo.id)}
+                  >
+                    <MousePointerClick />
+                    Из выделения
+                  </Button>
+                  <Textarea
+                    rows={2}
+                    value={photo.caption}
                     disabled={busy}
                     onChange={(e) =>
-                      onChange(item.id, { order: Number(e.target.value) || item.order })
+                      onChange(
+                        photos.map((p) =>
+                          p.id === photo.id ? { ...p, caption: e.target.value } : p,
+                        ),
+                      )
                     }
                   />
-                  <Button variant="ghost" size="sm" onClick={() => onRemove(item.id)}>
-                    <Trash2 />
-                  </Button>
                 </div>
-              </div>
-              {item.enabled && (
-                <Textarea
-                  value={item.text}
-                  rows={2}
-                  disabled={busy}
-                  onChange={(e) => onChange(item.id, { text: e.target.value })}
-                />
               )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+            </div>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -11,7 +11,7 @@ import type {
   TypeStyle,
 } from './schema';
 import { createId } from './schema';
-import { buildGridGeometry, spanRect, type GridGeometry } from './grid';
+import { buildGridGeometry, type GridGeometry } from './grid';
 import { createRng, pickIndex, shuffleInPlace } from './rng';
 import { geometrySignature, layoutDistance, scorePageLayout } from './scoring';
 import type { TextMeasurer } from './typography';
@@ -34,67 +34,23 @@ export interface GeneratePageResult {
 
 interface Pattern {
   id: string;
-  headingCols: [number, number];
-  headingRows: [number, number];
-  imageCols: [number, number];
-  imageRows: [number, number];
-  bodyCols: [number, number];
-  bodyRows: [number, number];
-  captionUnderImage: boolean;
+  imageSide: 'right' | 'left' | 'top' | 'none';
 }
 
 const PATTERNS: Pattern[] = [
-  {
-    id: 'photo-right',
-    headingCols: [0, 2],
-    headingRows: [0, 1],
-    imageCols: [2, 4],
-    imageRows: [0, 3],
-    bodyCols: [0, 2],
-    bodyRows: [1, 4],
-    captionUnderImage: true,
-  },
-  {
-    id: 'photo-left',
-    headingCols: [2, 4],
-    headingRows: [0, 1],
-    imageCols: [0, 2],
-    imageRows: [0, 3],
-    bodyCols: [2, 4],
-    bodyRows: [1, 4],
-    captionUnderImage: true,
-  },
-  {
-    id: 'photo-top',
-    headingCols: [0, 4],
-    headingRows: [0, 1],
-    imageCols: [0, 4],
-    imageRows: [1, 3],
-    bodyCols: [0, 4],
-    bodyRows: [3, 4],
-    captionUnderImage: true,
-  },
-  {
-    id: 'text-led',
-    headingCols: [0, 4],
-    headingRows: [0, 1],
-    imageCols: [2, 4],
-    imageRows: [2, 4],
-    bodyCols: [0, 2],
-    bodyRows: [1, 4],
-    captionUnderImage: true,
-  },
-  {
-    id: 'asymmetric',
-    headingCols: [0, 3],
-    headingRows: [0, 1],
-    imageCols: [3, 4],
-    imageRows: [0, 2],
-    bodyCols: [0, 3],
-    bodyRows: [1, 4],
-    captionUnderImage: true,
-  },
+  { id: 'photo-right', imageSide: 'right' },
+  { id: 'photo-left', imageSide: 'left' },
+  { id: 'photo-top', imageSide: 'top' },
+  { id: 'text-led', imageSide: 'none' },
 ];
+
+const SECTION_GAP = 18;
+
+interface SectionBundle {
+  id: string;
+  title: string;
+  blocks: ContentBlock[];
+}
 
 export async function generateEditorialVariants(
   design: DesignSystem,
@@ -103,26 +59,21 @@ export async function generateEditorialVariants(
   options: GeneratePageOptions,
 ): Promise<GeneratePageResult> {
   const beam = options.beam ?? 24;
-  const maxCandidates = options.maxCandidates ?? 120;
+  const maxCandidates = options.maxCandidates ?? 80;
   const variantCount = options.variantCount ?? 4;
   const rng = createRng(options.seed);
   const warnings: string[] = [];
 
-  const heading = chapter.blocks.find((b) => b.role === 'heading');
-  const kicker = chapter.blocks.find((b) => b.role === 'kicker');
-  const subheading = chapter.blocks.find((b) => b.role === 'subheading');
-  const lead = chapter.blocks.find((b) => b.role === 'lead');
-  const body = chapter.blocks.find((b) => b.role === 'body') ?? mergeBody(chapter.blocks);
-  const images = chapter.blocks.filter((b) => b.role === 'image');
-  const captions = chapter.blocks.filter((b) => b.role === 'caption');
-  const facts = chapter.blocks.filter((b) => b.role === 'fact' && b.text?.trim());
-  const quotes = chapter.blocks.filter((b) => b.role === 'quote' && b.text?.trim());
-  const footnotes = chapter.blocks.filter((b) => b.role === 'footnote' && b.text?.trim());
-  const credits = chapter.blocks.filter((b) => b.role === 'credit' && b.text?.trim());
+  const sections = groupSections(chapter.blocks);
   const runningHeader = chapter.blocks.find((b) => b.role === 'runningHeader');
   const folio = chapter.blocks.find((b) => b.role === 'folio');
+  const footnotes = chapter.blocks.filter((b) => b.role === 'footnote' && b.text?.trim());
 
-  if (!heading?.text || !body?.text || images.length === 0) {
+  const hasHeading = sections.some((s) => s.blocks.some((b) => b.role === 'heading' && b.text));
+  const hasBody = sections.some((s) => s.blocks.some((b) => b.role === 'body' && b.text));
+  const hasImage = chapter.blocks.some((b) => b.role === 'image');
+
+  if (!hasHeading || !hasBody || !hasImage) {
     return {
       versions: [],
       warnings: ['Нужны заголовок, основной текст и хотя бы одно изображение'],
@@ -140,42 +91,26 @@ export async function generateEditorialVariants(
     const geometry = buildGridGeometry(design, grid, 'single');
     for (const pattern of patternOrder) {
       if (attempts >= maxCandidates) break;
-      const adapted = adaptPattern(pattern, geometry.spec.columns, geometry.spec.rows);
-      if (!adapted) continue;
-
-      for (const imageBlock of images.slice(0, 3)) {
-        if (attempts >= maxCandidates) break;
-        attempts += 1;
-        const page = await tryBuildPage({
-          design,
-          geometry,
-          pattern: adapted,
-          heading,
-          kicker,
-          subheading,
-          lead,
-          body,
-          imageBlock,
-          caption: captions.find((c) => c.linkedTo === imageBlock.id),
-          facts,
-          quotes,
-          footnotes,
-          credits,
-          runningHeader,
-          folio,
-          assets,
-          measurer: options.measurer,
-          pageIndex: scored.length,
-        });
-        if (!page) continue;
-        const report = validatePageLayout(page, geometry.contentBox);
-        if (!report.ok) continue;
-        const score = scorePageLayout(page, geometry.contentBox, {
-          rejectedSignatures: options.rejectedSignatures,
-        });
-        scored.push({ page, score });
-        if (scored.length >= beam) break;
-      }
+      attempts += 1;
+      const page = await tryBuildSequentialPage({
+        design,
+        geometry,
+        pattern,
+        sections,
+        runningHeader,
+        folio,
+        footnotes,
+        assets,
+        measurer: options.measurer,
+        pageIndex: scored.length,
+      });
+      if (!page) continue;
+      const report = validatePageLayout(page, geometry.contentBox);
+      if (!report.ok) continue;
+      const score = scorePageLayout(page, geometry.contentBox, {
+        rejectedSignatures: options.rejectedSignatures,
+      });
+      scored.push({ page, score });
       if (scored.length >= beam) break;
     }
     if (scored.length >= beam || attempts >= maxCandidates) break;
@@ -187,69 +122,78 @@ export async function generateEditorialVariants(
     warnings.push('Валидных различных вариантов меньше двух');
   }
 
-  const versions: LayoutVersion[] = diversified.map((item, index) => ({
-    id: createId('ver'),
-    seed: options.seed + index,
-    designSystemRevision: 'swiss-editorial-v1',
-    pages: [item.page],
-    spreads: [{ id: createId('spr'), singlePageId: item.page.id }],
-    score: item.score,
-    createdAt: new Date().toISOString(),
-    label: `Вариант ${index + 1}`,
-  }));
-
-  return { versions, warnings };
-}
-
-function mergeBody(blocks: ContentBlock[]): ContentBlock | undefined {
-  const bodies = blocks.filter((b) => b.role === 'body' && b.text);
-  if (!bodies.length) return undefined;
   return {
-    ...bodies[0],
-    text: bodies.map((b) => b.text).join('\n\n'),
+    versions: diversified.map((item, index) => ({
+      id: createId('ver'),
+      seed: options.seed + index,
+      designSystemRevision: 'swiss-editorial-v1',
+      pages: [item.page],
+      spreads: [{ id: createId('spr'), singlePageId: item.page.id }],
+      score: item.score,
+      createdAt: new Date().toISOString(),
+      label: `Вариант ${index + 1}`,
+    })),
+    warnings,
   };
 }
 
-function adaptPattern(pattern: Pattern, columns: number, rows: number): Pattern | null {
-  if (columns < 2 || rows < 3) return null;
-  const scaleX = (pair: [number, number]): [number, number] => {
-    const start = Math.floor((pair[0] / 4) * columns);
-    const end = Math.max(start + 1, Math.ceil((pair[1] / 4) * columns));
-    return [start, Math.min(columns, end)];
-  };
-  const scaleY = (pair: [number, number]): [number, number] => {
-    const start = Math.floor((pair[0] / 4) * rows);
-    const end = Math.max(start + 1, Math.ceil((pair[1] / 4) * rows));
-    return [start, Math.min(rows, end)];
-  };
-  return {
-    ...pattern,
-    headingCols: scaleX(pattern.headingCols),
-    headingRows: scaleY(pattern.headingRows),
-    imageCols: scaleX(pattern.imageCols),
-    imageRows: scaleY(pattern.imageRows),
-    bodyCols: scaleX(pattern.bodyCols),
-    bodyRows: scaleY(pattern.bodyRows),
-  };
+function groupSections(blocks: ContentBlock[]): SectionBundle[] {
+  const map = new Map<string, SectionBundle>();
+  const order: string[] = [];
+  let looseOrder = 0;
+
+  for (const block of blocks) {
+    if (
+      block.role === 'runningHeader' ||
+      block.role === 'folio' ||
+      block.role === 'footnote'
+    ) {
+      continue;
+    }
+    const id = block.sectionId ?? `__loose_${looseOrder}`;
+    if (!block.sectionId) looseOrder += 1;
+    if (!map.has(id)) {
+      map.set(id, {
+        id,
+        title: block.sectionTitle ?? (block.sectionId ? 'Блок' : 'Материалы'),
+        blocks: [],
+      });
+      order.push(id);
+    }
+    map.get(id)!.blocks.push(block);
+  }
+
+  // Сливаем «голые» фото без секции в первый текстовый блок, если он есть
+  const bundles = order.map((id) => map.get(id)!);
+  const textBundles = bundles.filter((b) =>
+    b.blocks.some((x) => x.role === 'heading' || x.role === 'body'),
+  );
+  const imageOnly = bundles.filter(
+    (b) =>
+      !b.blocks.some((x) => x.role === 'heading' || x.role === 'body') &&
+      b.blocks.some((x) => x.role === 'image'),
+  );
+  if (textBundles.length && imageOnly.length) {
+    for (const imgBundle of imageOnly) {
+      textBundles[0].blocks.push(...imgBundle.blocks);
+    }
+    return textBundles;
+  }
+  return bundles.filter(
+    (b) =>
+      b.blocks.some((x) => x.role === 'heading' || x.role === 'body') ||
+      b.blocks.some((x) => x.role === 'image'),
+  );
 }
 
-async function tryBuildPage(input: {
+async function tryBuildSequentialPage(input: {
   design: DesignSystem;
   geometry: GridGeometry;
   pattern: Pattern;
-  heading: ContentBlock;
-  kicker?: ContentBlock;
-  subheading?: ContentBlock;
-  lead?: ContentBlock;
-  body: ContentBlock;
-  imageBlock: ContentBlock;
-  caption?: ContentBlock;
-  facts: ContentBlock[];
-  quotes: ContentBlock[];
-  footnotes: ContentBlock[];
-  credits: ContentBlock[];
+  sections: SectionBundle[];
   runningHeader?: ContentBlock;
   folio?: ContentBlock;
+  footnotes: ContentBlock[];
   assets: Asset[];
   measurer: TextMeasurer;
   pageIndex: number;
@@ -259,16 +203,13 @@ async function tryBuildPage(input: {
   const blocks: LayoutBlock[] = [];
   const warnings: string[] = [];
   const box = geometry.contentBox;
-
-  const headingStyle = design.typeStyles.heading;
   const bodyStyle = design.typeStyles.body;
   const captionStyle = design.typeStyles.caption;
-  if (!headingStyle || !bodyStyle || !captionStyle) return null;
+  if (!bodyStyle || !captionStyle || !design.typeStyles.heading) return null;
 
   let workTop = box.y;
   let workBottom = box.y + box.h;
 
-  // Колонтитул сверху рабочей области
   if (input.runningHeader?.text) {
     const style = design.typeStyles.runningHeader ?? captionStyle;
     const placed = await placeTextBlock({
@@ -283,7 +224,6 @@ async function tryBuildPage(input: {
     if (placed) workTop = placed.y + placed.h + 6;
   }
 
-  // Folio + сноски снизу
   if (input.folio?.text) {
     const style = design.typeStyles.folio ?? captionStyle;
     const h = style.lineHeight * 1.2;
@@ -305,9 +245,8 @@ async function tryBuildPage(input: {
     const first = input.footnotes[0];
     const estH = Math.min(workBottom - workTop, style.lineHeight * Math.min(6, input.footnotes.length + 1));
     if (estH >= style.lineHeight && first) {
-      const footnoteBlock: ContentBlock = { ...first, text: joined };
       const placed = await placeTextBlock({
-        content: footnoteBlock,
+        content: { ...first, text: joined },
         styleId: 'footnote',
         style,
         rect: { x: box.x, y: workBottom - estH, w: box.w, h: estH },
@@ -319,206 +258,237 @@ async function tryBuildPage(input: {
     }
   }
 
-  if (workBottom - workTop < bodyStyle.lineHeight * 6) return null;
+  if (workBottom - workTop < bodyStyle.lineHeight * 8) return null;
 
-  const headingRect = spanRect(
-    geometry,
-    pattern.headingCols[0],
-    pattern.headingCols[1],
-    pattern.headingRows[0],
-    pattern.headingRows[1],
-  );
-  const headingArea = {
-    x: headingRect.x,
-    y: Math.max(headingRect.y, workTop),
-    w: headingRect.w,
-    h: Math.min(headingRect.y + headingRect.h, workBottom) - Math.max(headingRect.y, workTop),
-  };
-  if (headingArea.h < headingStyle.lineHeight) return null;
+  let cursorY = workTop;
+  let firstImagePlaced = false;
 
-  let cursorY = headingArea.y;
-
-  const stackRoles: Array<{ block?: ContentBlock; styleId: string }> = [
-    { block: input.kicker, styleId: 'kicker' },
-    { block: input.heading, styleId: 'heading' },
-    { block: input.subheading, styleId: 'subheading' },
-    { block: input.lead, styleId: 'lead' },
-  ];
-
-  for (const { block, styleId } of stackRoles) {
-    if (!block?.text) continue;
-    const style = design.typeStyles[styleId] ?? (styleId === 'heading' ? headingStyle : bodyStyle);
-    const available = headingArea.y + headingArea.h - cursorY;
-    if (available < style.lineHeight) break;
-    const placed = await placeTextBlock({
-      content: block,
-      styleId,
-      style,
-      rect: { x: headingArea.x, y: cursorY, w: headingArea.w, h: available },
-      pageId,
-      measurer: input.measurer,
-      blocks,
-    });
-    if (placed) cursorY = placed.y + placed.h + 4;
-  }
-
-  let headingStackBottom = cursorY;
-
-  let imageRect = spanRect(
-    geometry,
-    pattern.imageCols[0],
-    pattern.imageCols[1],
-    pattern.imageRows[0],
-    pattern.imageRows[1],
-  );
-  imageRect = clampRectToWork(imageRect, workTop, workBottom);
-  if (imageRect.h < 40) return null;
-
-  const asset = input.assets.find((a) => a.id === input.imageBlock.assetId || a.id === input.imageBlock.id);
-  const crop = fitImageCrop(asset, imageRect);
-
-  let captionRect: Rect | null = null;
-  if (input.caption?.text && pattern.captionUnderImage) {
-    const capH = captionStyle.lineHeight * 2;
-    if (imageRect.h > capH + 24) {
-      captionRect = {
-        x: imageRect.x,
-        y: imageRect.y + imageRect.h - capH,
-        w: imageRect.w,
-        h: capH,
-      };
-      imageRect = { ...imageRect, h: imageRect.h - capH - 6 };
+  for (const section of input.sections) {
+    if (cursorY + bodyStyle.lineHeight * 4 > workBottom) {
+      warnings.push(`Блок «${section.title}» не поместился на полосе`);
+      break;
     }
-  }
 
-  blocks.push({
-    id: createId('lb'),
-    contentId: input.imageBlock.id,
-    pageId,
-    rect: imageRect,
-    styleId: 'image',
-    imageCrop: crop,
-  });
+    const heading = section.blocks.find((b) => b.role === 'heading');
+    const kicker = section.blocks.find((b) => b.role === 'kicker');
+    const subheading = section.blocks.find((b) => b.role === 'subheading');
+    const lead = section.blocks.find((b) => b.role === 'lead');
+    const body = section.blocks.find((b) => b.role === 'body');
+    const images = section.blocks.filter((b) => b.role === 'image');
+    const captions = section.blocks.filter((b) => b.role === 'caption');
+    const facts = section.blocks.filter((b) => b.role === 'fact' && b.text?.trim());
+    const quotes = section.blocks.filter((b) => b.role === 'quote' && b.text?.trim());
+    const credits = section.blocks.filter((b) => b.role === 'credit' && b.text?.trim());
 
-  if (captionRect && input.caption?.text) {
-    await placeTextBlock({
-      content: input.caption,
-      styleId: 'caption',
-      style: captionStyle,
-      rect: captionRect,
-      pageId,
-      measurer: input.measurer,
-      blocks,
-    });
-  }
+    const stack: Array<{ block?: ContentBlock; styleId: string }> = [
+      { block: kicker, styleId: 'kicker' },
+      { block: heading, styleId: 'heading' },
+      { block: subheading, styleId: 'subheading' },
+      { block: lead, styleId: 'lead' },
+    ];
 
-  // Кредит под подписью / фото
-  const credit = input.credits[0];
-  if (credit?.text) {
-    const style = design.typeStyles.credit ?? captionStyle;
-    const y = (captionRect ? captionRect.y + captionRect.h + 2 : imageRect.y + imageRect.h + 2);
-    if (y + style.lineHeight < workBottom) {
-      await placeTextBlock({
-        content: credit,
-        styleId: 'credit',
+    for (const { block, styleId } of stack) {
+      if (!block?.text) continue;
+      const style = design.typeStyles[styleId] ?? bodyStyle;
+      const available = workBottom - cursorY;
+      if (available < style.lineHeight) break;
+      const placed = await placeTextBlock({
+        content: block,
+        styleId,
         style,
-        rect: { x: imageRect.x, y, w: imageRect.w, h: style.lineHeight * 1.5 },
+        rect: { x: box.x, y: cursorY, w: box.w, h: available },
         pageId,
         measurer: input.measurer,
         blocks,
+        sectionId: section.id,
       });
+      if (placed) cursorY = placed.y + placed.h + 4;
     }
+
+    const imageBlock = images[0];
+    let imageRect: Rect | null = null;
+    const placeImage = imageBlock && (!firstImagePlaced || images.length > 0);
+
+    if (placeImage && imageBlock) {
+      const side = firstImagePlaced ? 'none' : pattern.imageSide;
+      const remainingH = workBottom - cursorY;
+      if (side === 'top' && remainingH > 120) {
+        imageRect = { x: box.x, y: cursorY, w: box.w, h: Math.min(remainingH * 0.4, 220) };
+        cursorY = imageRect.y + imageRect.h + 8;
+      } else if ((side === 'right' || side === 'left') && remainingH > 100) {
+        const imgW = box.w * 0.48;
+        const imgH = Math.min(remainingH * 0.55, 260);
+        imageRect = {
+          x: side === 'right' ? box.x + box.w - imgW : box.x,
+          y: cursorY,
+          w: imgW,
+          h: imgH,
+        };
+      } else if (remainingH > 100) {
+        // none / fallback: image below heading stack, half width right
+        const imgW = box.w * 0.45;
+        const imgH = Math.min(remainingH * 0.4, 180);
+        imageRect = { x: box.x + box.w - imgW, y: cursorY, w: imgW, h: imgH };
+      }
+
+      if (imageRect) {
+        const asset = input.assets.find(
+          (a) => a.id === imageBlock.assetId || a.id === imageBlock.id,
+        );
+        let frame = imageRect;
+        const caption = captions.find((c) => c.linkedTo === imageBlock.id);
+        let captionRect: Rect | null = null;
+        if (caption?.text) {
+          const capH = captionStyle.lineHeight * 2;
+          if (frame.h > capH + 24) {
+            captionRect = {
+              x: frame.x,
+              y: frame.y + frame.h - capH,
+              w: frame.w,
+              h: capH,
+            };
+            frame = { ...frame, h: frame.h - capH - 6 };
+          }
+        }
+        blocks.push({
+          id: createId('lb'),
+          contentId: imageBlock.id,
+          pageId,
+          rect: frame,
+          styleId: 'image',
+          imageCrop: fitImageCrop(asset, frame),
+          sectionId: section.id,
+        });
+        if (captionRect && caption?.text) {
+          await placeTextBlock({
+            content: caption,
+            styleId: 'caption',
+            style: captionStyle,
+            rect: captionRect,
+            pageId,
+            measurer: input.measurer,
+            blocks,
+            sectionId: section.id,
+          });
+        }
+        const credit = credits[0];
+        if (credit?.text) {
+          const style = design.typeStyles.credit ?? captionStyle;
+          const y = (captionRect ? captionRect.y + captionRect.h : frame.y + frame.h) + 2;
+          if (y + style.lineHeight < workBottom) {
+            await placeTextBlock({
+              content: credit,
+              styleId: 'credit',
+              style,
+              rect: { x: frame.x, y, w: frame.w, h: style.lineHeight * 1.4 },
+              pageId,
+              measurer: input.measurer,
+              blocks,
+              sectionId: section.id,
+            });
+          }
+        }
+        firstImagePlaced = true;
+        imageRect = {
+          x: frame.x,
+          y: frame.y,
+          w: frame.w,
+          h:
+            (captionRect ? captionRect.y + captionRect.h : frame.y + frame.h) -
+            frame.y +
+            4,
+        };
+      }
+    }
+
+    if (body?.text) {
+      let bodyRect: Rect = {
+        x: box.x,
+        y: cursorY,
+        w: box.w,
+        h: workBottom - cursorY,
+      };
+      if (imageRect) {
+        const avoided = avoidRect(bodyRect, imageRect);
+        if (avoided) bodyRect = avoided;
+      }
+      if (bodyRect.h >= bodyStyle.lineHeight * 3 && bodyRect.w >= 80) {
+        const extras = [...facts.slice(0, 2), ...quotes.slice(0, 2)];
+        let usable = { ...bodyRect };
+        if (extras.length && bodyRect.h > bodyStyle.lineHeight * 6) {
+          usable = { ...bodyRect, h: bodyRect.h - Math.min(80, bodyRect.h * 0.25) };
+        }
+        const [start, end] = await fitTextRange(
+          body.text,
+          usable.w,
+          bodyStyle,
+          usable.h,
+          input.measurer,
+        );
+        if (end > start) {
+          if (end < body.text.length) {
+            warnings.push(`Часть текста блока «${section.title}» не поместилась`);
+          }
+          const measured = await input.measurer([
+            {
+              id: 'body',
+              text: body.text.slice(start, end),
+              width: usable.w,
+              style: bodyStyle,
+            },
+          ]);
+          const placedBody: Rect = {
+            ...usable,
+            h: Math.min(usable.h, measured[0].height),
+          };
+          blocks.push({
+            id: createId('lb'),
+            contentId: body.id,
+            pageId,
+            rect: placedBody,
+            styleId: 'body',
+            textRange: [start, end],
+            sectionId: section.id,
+          });
+          cursorY = Math.max(
+            cursorY,
+            placedBody.y + placedBody.h + 8,
+            imageRect ? imageRect.y + imageRect.h + 8 : 0,
+          );
+
+          for (const extra of extras) {
+            const styleId = extra.role === 'quote' ? 'quote' : 'fact';
+            const style = design.typeStyles[styleId] ?? bodyStyle;
+            const maxH = Math.min(style.lineHeight * 4, workBottom - cursorY);
+            if (maxH < style.lineHeight) {
+              warnings.push(`Не хватило места для ${styleId} в «${section.title}»`);
+              continue;
+            }
+            const placed = await placeTextBlock({
+              content: extra,
+              styleId,
+              style,
+              rect: { x: box.x, y: cursorY, w: box.w * 0.85, h: maxH },
+              pageId,
+              measurer: input.measurer,
+              blocks,
+              sectionId: section.id,
+            });
+            if (placed) cursorY = placed.y + placed.h + 8;
+          }
+        }
+      }
+    } else if (imageRect) {
+      cursorY = Math.max(cursorY, imageRect.y + imageRect.h + 8);
+    }
+
+    cursorY += SECTION_GAP;
   }
 
-  const bodyRect = spanRect(
-    geometry,
-    pattern.bodyCols[0],
-    pattern.bodyCols[1],
-    pattern.bodyRows[0],
-    pattern.bodyRows[1],
-  );
-  const occupiedBottom = Math.max(headingStackBottom + 8, bodyRect.y, workTop);
-  const adjustedBody = {
-    x: bodyRect.x,
-    y: Math.max(bodyRect.y, occupiedBottom),
-    w: bodyRect.w,
-    h: Math.min(bodyRect.y + bodyRect.h, workBottom) - Math.max(bodyRect.y, occupiedBottom),
-  };
-  if (adjustedBody.h < bodyStyle.lineHeight * 3) return null;
-
-  const safeBody = avoidRect(adjustedBody, imageRect);
-  if (!safeBody || safeBody.h < bodyStyle.lineHeight * 3 || safeBody.w < 80) return null;
-
-  // Резервируем место под фактоиды/цитаты внизу колонки текста
-  const insetExtras = [...input.facts.slice(0, 2), ...input.quotes.slice(0, 2)];
-  let bodyUsable = { ...safeBody };
-  if (insetExtras.length) {
-    const reserve = Math.min(safeBody.h * 0.28, 90);
-    if (safeBody.h - reserve >= bodyStyle.lineHeight * 3) {
-      bodyUsable = { ...safeBody, h: safeBody.h - reserve };
-    }
-  }
-
-  const bodyText = input.body.text ?? '';
-  const [start, end] = await fitTextRange(
-    bodyText,
-    bodyUsable.w,
-    bodyStyle,
-    bodyUsable.h,
-    input.measurer,
-  );
-  if (end <= start) {
-    warnings.push('Текст не поместился в колонку');
+  if (!blocks.some((b) => b.styleId === 'heading') || !blocks.some((b) => b.styleId === 'body')) {
     return null;
   }
-  if (end < bodyText.length) {
-    warnings.push('Часть текста перенесена за пределы полосы (этап 3 — пагинация)');
-  }
-
-  const measured = await input.measurer([
-    { id: 'body', text: bodyText.slice(start, end), width: bodyUsable.w, style: bodyStyle },
-  ]);
-  const bodyPlaced: Rect = {
-    ...bodyUsable,
-    h: Math.min(bodyUsable.h, measured[0].height),
-  };
-  blocks.push({
-    id: createId('lb'),
-    contentId: input.body.id,
-    pageId,
-    rect: bodyPlaced,
-    styleId: 'body',
-    textRange: [start, end],
-  });
-
-  // Фактоиды и цитаты — в свободной зоне колонки под/рядом с текстом
-  let extraY = bodyPlaced.y + bodyPlaced.h + 8;
-  for (const extra of insetExtras) {
-    const styleId = extra.role === 'quote' ? 'quote' : 'fact';
-    const style = design.typeStyles[styleId] ?? bodyStyle;
-    const maxH = Math.min(style.lineHeight * 4, workBottom - extraY);
-    if (maxH < style.lineHeight) {
-      warnings.push(`Не хватило места для ${styleId}`);
-      continue;
-    }
-    let rect: Rect = { x: bodyUsable.x, y: extraY, w: bodyUsable.w, h: maxH };
-    const avoided = avoidRect(rect, imageRect);
-    if (avoided) rect = avoided;
-    if (rect.w < 60 || rect.h < style.lineHeight) {
-      warnings.push(`Не хватило места для ${styleId}`);
-      continue;
-    }
-    const placed = await placeTextBlock({
-      content: extra,
-      styleId,
-      style,
-      rect,
-      pageId,
-      measurer: input.measurer,
-      blocks,
-    });
-    if (placed) extraY = placed.y + placed.h + 8;
-  }
+  if (!blocks.some((b) => b.styleId === 'image')) return null;
 
   return {
     id: pageId,
@@ -539,6 +509,7 @@ async function placeTextBlock(args: {
   pageId: string;
   measurer: TextMeasurer;
   blocks: LayoutBlock[];
+  sectionId?: string;
 }): Promise<Rect | null> {
   const text = args.content.text ?? '';
   if (!text.trim()) return null;
@@ -557,14 +528,9 @@ async function placeTextBlock(args: {
     rect,
     styleId: args.styleId,
     textRange: [0, text.length],
+    sectionId: args.sectionId ?? args.content.sectionId,
   });
   return rect;
-}
-
-function clampRectToWork(rect: Rect, workTop: number, workBottom: number): Rect {
-  const y = Math.max(rect.y, workTop);
-  const bottom = Math.min(rect.y + rect.h, workBottom);
-  return { ...rect, y, h: Math.max(0, bottom - y) };
 }
 
 function fitImageCrop(
@@ -576,22 +542,19 @@ function fitImageCrop(
   const sourceRatio = asset.width / asset.height;
   if (sourceRatio > targetRatio) {
     const w = targetRatio / sourceRatio;
-    const x = (1 - w) / 2;
-    return { x, y: 0, w, h: 1 };
+    return { x: (1 - w) / 2, y: 0, w, h: 1 };
   }
   const h = sourceRatio / targetRatio;
-  const y = (1 - h) / 2;
-  return { x: 0, y, w: 1, h };
+  return { x: 0, y: (1 - h) / 2, w: 1, h };
 }
 
 function avoidRect(
-  body: { x: number; y: number; w: number; h: number },
-  image: { x: number; y: number; w: number; h: number },
-): { x: number; y: number; w: number; h: number } | null {
+  body: Rect,
+  image: Rect,
+): Rect | null {
   const overlapX = !(body.x + body.w <= image.x || image.x + image.w <= body.x);
   const overlapY = !(body.y + body.h <= image.y || image.y + image.h <= body.y);
   if (!overlapX || !overlapY) return body;
-
   if (image.x > body.x + 40) {
     return { x: body.x, y: body.y, w: image.x - body.x - 8, h: body.h };
   }

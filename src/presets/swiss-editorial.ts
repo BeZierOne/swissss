@@ -26,6 +26,7 @@ export function createSwissEditorialDesign(): DesignSystem {
     colors: {
       paper: '#F7F5F2',
       text: '#161616',
+      heading: '#161616',
       accent: '#2B2B2B',
     },
     rules: {
