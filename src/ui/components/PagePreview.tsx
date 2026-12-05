@@ -11,6 +11,7 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
   const { width, height } = project.design.page;
   const paper = project.design.colors.paper;
   const ink = project.design.colors.text;
+  const headingInk = project.design.colors.heading ?? ink;
 
   return (
     <svg
@@ -55,6 +56,12 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
         const text = block.textRange ? full.slice(block.textRange[0], block.textRange[1]) : full;
         const style = block.styleId ? project.design.typeStyles[block.styleId] : undefined;
         const size = style?.size ?? 10;
+        const headingRole =
+          block.styleId === 'heading' ||
+          block.styleId === 'subheading' ||
+          block.styleId === 'kicker' ||
+          block.styleId === 'fact' ||
+          block.styleId === 'quote';
         return (
           <foreignObject
             key={block.id}
@@ -65,7 +72,7 @@ export function PagePreview({ project, page, className }: PagePreviewProps) {
           >
             <div
               style={{
-                color: ink,
+                color: headingRole ? headingInk : ink,
                 fontSize: `${size}px`,
                 lineHeight: `${style?.lineHeight ?? size * 1.3}px`,
                 fontFamily: 'IBM Plex Sans, sans-serif',

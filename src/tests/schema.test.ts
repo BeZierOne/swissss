@@ -23,7 +23,7 @@ describe('schema', () => {
             align: 'left',
           },
         },
-        colors: { paper: '#FFFFFF', text: '#111111', accent: '#222222' },
+        colors: { paper: '#FFFFFF', text: '#111111', heading: '#111111', accent: '#222222' },
         rules: {},
         pageTypes: ['editorial'],
       },

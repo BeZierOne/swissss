@@ -3,15 +3,6 @@ import { createId } from './schema';
 import { countChars } from './content';
 import { ROLE_LABELS_RU } from './roles';
 
-/** Текстовый блок полосы с порядком и включением. */
-export interface StripTextItem {
-  id: string;
-  role: ContentRole;
-  text: string;
-  enabled: boolean;
-  order: number;
-}
-
 export interface StripPhoto {
   id: string;
   name: string;
@@ -24,45 +15,131 @@ export interface StripPhoto {
   credit: string;
   creditEnabled: boolean;
   enabled: boolean;
-  order: number;
 }
 
-export interface StripDraft {
-  kicker: StripTextItem;
-  heading: StripTextItem;
-  subheading: StripTextItem;
-  lead: StripTextItem;
-  body: StripTextItem;
-  facts: StripTextItem[];
-  quotes: StripTextItem[];
-  footnotes: StripTextItem[];
-  runningHeader: StripTextItem;
-  folio: StripTextItem;
+/** Смысловой блок: заголовок (+рубрика/подзаголовок/лид) + текст + врезки + свои фото. */
+export interface ContentSection {
+  id: string;
+  title: string;
+  order: number;
+  enabled: boolean;
+  kicker: string;
+  kickerEnabled: boolean;
+  heading: string;
+  headingEnabled: boolean;
+  subheading: string;
+  subheadingEnabled: boolean;
+  lead: string;
+  leadEnabled: boolean;
+  body: string;
+  bodyEnabled: boolean;
+  facts: Array<{ id: string; text: string; enabled: boolean }>;
+  quotes: Array<{ id: string; text: string; enabled: boolean }>;
   photos: StripPhoto[];
 }
 
-function textItem(role: ContentRole, order: number, text = '', enabled = true): StripTextItem {
-  return { id: createId('fld'), role, text, enabled, order };
+export interface StripDraft {
+  sections: ContentSection[];
+  /** Фото вне блоков. */
+  loosePhotos: StripPhoto[];
+  footnotes: Array<{ id: string; text: string; enabled: boolean }>;
+  runningHeader: string;
+  runningHeaderEnabled: boolean;
+  folio: string;
+  folioEnabled: boolean;
 }
 
-export function createEmptyStripDraft(): StripDraft {
+export function createEmptySection(order = 10, title?: string): ContentSection {
   return {
-    kicker: textItem('kicker', 10, '', false),
-    heading: textItem('heading', 20, '', true),
-    subheading: textItem('subheading', 30, '', false),
-    lead: textItem('lead', 40, '', false),
-    body: textItem('body', 50, '', true),
+    id: createId('sec'),
+    title: title ?? `Блок ${Math.round(order / 10)}`,
+    order,
+    enabled: true,
+    kicker: '',
+    kickerEnabled: false,
+    heading: '',
+    headingEnabled: true,
+    subheading: '',
+    subheadingEnabled: false,
+    lead: '',
+    leadEnabled: false,
+    body: '',
+    bodyEnabled: true,
     facts: [],
     quotes: [],
-    footnotes: [],
-    runningHeader: textItem('runningHeader', 5, '', false),
-    folio: textItem('folio', 200, '', false),
     photos: [],
   };
 }
 
-export function createStripTextItem(role: ContentRole, order: number, text = ''): StripTextItem {
-  return textItem(role, order, text, true);
+export function createEmptyStripDraft(): StripDraft {
+  return {
+    sections: [createEmptySection(10, 'Блок 1')],
+    loosePhotos: [],
+    footnotes: [],
+    runningHeader: '',
+    runningHeaderEnabled: false,
+    folio: '',
+    folioEnabled: false,
+  };
+}
+
+function pushText(
+  materials: ImportedMaterial[],
+  role: ContentRole,
+  text: string,
+  section: ContentSection,
+): void {
+  if (!text.trim()) return;
+  materials.push({
+    kind: 'text',
+    id: createId('txt'),
+    name: `${section.title} · ${ROLE_LABELS_RU[role]}`,
+    text: text.trim(),
+    roleHint: role,
+    sectionId: section.id,
+    sectionTitle: section.title,
+  });
+}
+
+function pushPhoto(
+  materials: ImportedMaterial[],
+  assets: Asset[],
+  photo: StripPhoto,
+  section?: ContentSection,
+): void {
+  if (!photo.enabled) return;
+  assets.push({
+    id: photo.id,
+    kind: 'image',
+    name: photo.name,
+    width: photo.width,
+    height: photo.height,
+    sourceRef: photo.sourceRef,
+    dataUrl: photo.dataUrl,
+  });
+  materials.push({
+    kind: 'image',
+    id: photo.id,
+    name: photo.name,
+    width: photo.width,
+    height: photo.height,
+    sourceRef: photo.sourceRef,
+    dataUrl: photo.dataUrl,
+    caption: photo.captionEnabled && photo.caption.trim() ? photo.caption.trim() : undefined,
+    sectionId: section?.id,
+    sectionTitle: section?.title,
+  });
+  if (photo.creditEnabled && photo.credit.trim()) {
+    materials.push({
+      kind: 'text',
+      id: createId('txt'),
+      name: `${section?.title ?? 'Полоса'} · ${ROLE_LABELS_RU.credit}`,
+      text: photo.credit.trim(),
+      roleHint: 'credit',
+      sectionId: section?.id,
+      sectionTitle: section?.title,
+    });
+  }
 }
 
 export function stripDraftToMaterials(draft: StripDraft): {
@@ -72,61 +149,53 @@ export function stripDraftToMaterials(draft: StripDraft): {
   const materials: ImportedMaterial[] = [];
   const assets: Asset[] = [];
 
-  const singles = [
-    draft.runningHeader,
-    draft.kicker,
-    draft.heading,
-    draft.subheading,
-    draft.lead,
-    draft.body,
-    ...draft.facts,
-    ...draft.quotes,
-    ...draft.footnotes,
-    draft.folio,
-  ].sort((a, b) => a.order - b.order);
-
-  for (const item of singles) {
-    if (!item.enabled || !item.text.trim()) continue;
+  if (draft.runningHeaderEnabled && draft.runningHeader.trim()) {
     materials.push({
       kind: 'text',
-      id: item.id,
-      name: ROLE_LABELS_RU[item.role] ?? item.role,
-      text: item.text.trim(),
-      roleHint: item.role,
+      id: createId('txt'),
+      name: ROLE_LABELS_RU.runningHeader,
+      text: draft.runningHeader.trim(),
+      roleHint: 'runningHeader',
     });
   }
 
-  const photos = [...draft.photos].sort((a, b) => a.order - b.order);
-  for (const photo of photos) {
-    if (!photo.enabled) continue;
-    assets.push({
-      id: photo.id,
-      kind: 'image',
-      name: photo.name,
-      width: photo.width,
-      height: photo.height,
-      sourceRef: photo.sourceRef,
-      dataUrl: photo.dataUrl,
-    });
-    materials.push({
-      kind: 'image',
-      id: photo.id,
-      name: photo.name,
-      width: photo.width,
-      height: photo.height,
-      sourceRef: photo.sourceRef,
-      dataUrl: photo.dataUrl,
-      caption: photo.captionEnabled && photo.caption.trim() ? photo.caption.trim() : undefined,
-    });
-    if (photo.creditEnabled && photo.credit.trim()) {
-      materials.push({
-        kind: 'text',
-        id: createId('txt'),
-        name: `${ROLE_LABELS_RU.credit} · ${photo.name}`,
-        text: photo.credit.trim(),
-        roleHint: 'credit',
-      });
+  const sections = [...draft.sections].filter((s) => s.enabled).sort((a, b) => a.order - b.order);
+  for (const section of sections) {
+    if (section.kickerEnabled) pushText(materials, 'kicker', section.kicker, section);
+    if (section.headingEnabled) pushText(materials, 'heading', section.heading, section);
+    if (section.subheadingEnabled) pushText(materials, 'subheading', section.subheading, section);
+    if (section.leadEnabled) pushText(materials, 'lead', section.lead, section);
+    if (section.bodyEnabled) pushText(materials, 'body', section.body, section);
+    for (const fact of section.facts) {
+      if (fact.enabled) pushText(materials, 'fact', fact.text, section);
     }
+    for (const quote of section.quotes) {
+      if (quote.enabled) pushText(materials, 'quote', quote.text, section);
+    }
+    for (const photo of section.photos) pushPhoto(materials, assets, photo, section);
+  }
+
+  for (const photo of draft.loosePhotos) pushPhoto(materials, assets, photo);
+
+  for (const note of draft.footnotes) {
+    if (!note.enabled || !note.text.trim()) continue;
+    materials.push({
+      kind: 'text',
+      id: note.id,
+      name: ROLE_LABELS_RU.footnote,
+      text: note.text.trim(),
+      roleHint: 'footnote',
+    });
+  }
+
+  if (draft.folioEnabled && draft.folio.trim()) {
+    materials.push({
+      kind: 'text',
+      id: createId('txt'),
+      name: ROLE_LABELS_RU.folio,
+      text: draft.folio.trim(),
+      roleHint: 'folio',
+    });
   }
 
   return { materials, assets };
@@ -138,148 +207,167 @@ export function materialsToStripDraft(
 ): StripDraft {
   const draft = createEmptyStripDraft();
   const assetById = new Map(assets.map((a) => [a.id, a]));
-  let factOrder = 60;
-  let quoteOrder = 70;
-  let footnoteOrder = 180;
-  let photoOrder = 100;
+  const sectionMap = new Map<string, ContentSection>();
+
+  const ensureSection = (id?: string, title?: string): ContentSection => {
+    if (id && sectionMap.has(id)) return sectionMap.get(id)!;
+    if (!id) {
+      let sec = draft.sections[0];
+      if (!sec) {
+        sec = createEmptySection(10, 'Блок 1');
+        draft.sections = [sec];
+      }
+      sectionMap.set(sec.id, sec);
+      return sec;
+    }
+    const sec = createEmptySection((sectionMap.size + 1) * 10, title ?? `Блок ${sectionMap.size + 1}`);
+    sec.id = id;
+    if (title) sec.title = title;
+    sectionMap.set(id, sec);
+    draft.sections = [...sectionMap.values()].sort((a, b) => a.order - b.order);
+    return sec;
+  };
+
+  // Сбросим пустой блок по умолчанию, если появятся секции из материалов
+  let seeded = false;
 
   for (const item of materials) {
     if (item.kind === 'text') {
-      const role = item.roleHint ?? guessRoleFromName(item.name);
-      const applySingleton = (key: keyof StripDraft) => {
-        const field = draft[key];
-        if (field && typeof field === 'object' && 'role' in field && !Array.isArray(field)) {
-          const target = field as StripTextItem;
-          if (!target.text) {
-            target.text = item.text;
-            target.enabled = true;
-            target.id = item.id || target.id;
-          } else if (key === 'body') {
-            target.text = `${target.text}\n\n${item.text}`;
-          }
-        }
-      };
+      const role = item.roleHint ?? 'body';
+      if (role === 'runningHeader') {
+        draft.runningHeader = item.text;
+        draft.runningHeaderEnabled = true;
+        continue;
+      }
+      if (role === 'folio') {
+        draft.folio = item.text;
+        draft.folioEnabled = true;
+        continue;
+      }
+      if (role === 'footnote') {
+        draft.footnotes.push({ id: item.id, text: item.text, enabled: true });
+        continue;
+      }
 
-      if (role === 'kicker') applySingleton('kicker');
-      else if (role === 'heading') applySingleton('heading');
-      else if (role === 'subheading') applySingleton('subheading');
-      else if (role === 'lead') applySingleton('lead');
-      else if (role === 'body') applySingleton('body');
-      else if (role === 'runningHeader') applySingleton('runningHeader');
-      else if (role === 'folio') applySingleton('folio');
-      else if (role === 'fact') {
-        draft.facts.push(createStripTextItem('fact', factOrder, item.text));
-        factOrder += 1;
+      if (!seeded) {
+        draft.sections = [];
+        sectionMap.clear();
+        seeded = true;
+      }
+      const section = ensureSection(item.sectionId, item.sectionTitle);
+
+      if (role === 'kicker') {
+        section.kicker = item.text;
+        section.kickerEnabled = true;
+      } else if (role === 'heading') {
+        section.heading = item.text;
+        section.headingEnabled = true;
+      } else if (role === 'subheading') {
+        section.subheading = item.text;
+        section.subheadingEnabled = true;
+      } else if (role === 'lead') {
+        section.lead = item.text;
+        section.leadEnabled = true;
+      } else if (role === 'body') {
+        section.body = section.body ? `${section.body}\n\n${item.text}` : item.text;
+        section.bodyEnabled = true;
+      } else if (role === 'fact') {
+        section.facts.push({ id: item.id, text: item.text, enabled: true });
       } else if (role === 'quote') {
-        draft.quotes.push(createStripTextItem('quote', quoteOrder, item.text));
-        quoteOrder += 1;
-      } else if (role === 'footnote') {
-        draft.footnotes.push(createStripTextItem('footnote', footnoteOrder, item.text));
-        footnoteOrder += 1;
+        section.quotes.push({ id: item.id, text: item.text, enabled: true });
       } else if (role === 'credit') {
-        // кредит без фото кладём в footnotes-подобное поле credit через footnote list skip —
-        // привяжем к первому фото без кредита, иначе отдельный факт
-        const photo = draft.photos.find((p) => !p.credit.trim());
+        const photo = section.photos.find((p) => !p.credit.trim()) ?? draft.loosePhotos.find((p) => !p.credit.trim());
         if (photo) {
           photo.credit = item.text;
           photo.creditEnabled = true;
-        } else {
-          draft.facts.push(createStripTextItem('fact', factOrder, item.text));
-          factOrder += 1;
         }
       } else {
-        applySingleton('body');
+        section.body = section.body ? `${section.body}\n\n${item.text}` : item.text;
+        section.bodyEnabled = true;
       }
       continue;
     }
 
-    const asset = assetById.get(item.id);
-    draft.photos.push({
+    if (!seeded && item.sectionId) {
+      draft.sections = [];
+      sectionMap.clear();
+      seeded = true;
+    }
+
+    const photo: StripPhoto = {
       id: item.id,
       name: item.name,
       width: item.width,
       height: item.height,
       sourceRef: item.sourceRef,
-      dataUrl: item.dataUrl ?? asset?.dataUrl,
+      dataUrl: item.dataUrl ?? assetById.get(item.id)?.dataUrl,
       caption: item.caption ?? '',
       captionEnabled: Boolean(item.caption?.trim()),
       credit: '',
       creditEnabled: false,
       enabled: true,
-      order: photoOrder++,
-    });
+    };
+
+    if (item.sectionId) {
+      ensureSection(item.sectionId, item.sectionTitle).photos.push(photo);
+    } else if (draft.sections[0] && seeded === false) {
+      draft.sections[0].photos.push(photo);
+    } else if (draft.sections.length === 1 && !item.sectionId) {
+      draft.sections[0].photos.push(photo);
+    } else {
+      draft.loosePhotos.push(photo);
+    }
   }
 
+  if (!draft.sections.length) draft.sections = [createEmptySection(10, 'Блок 1')];
   return draft;
 }
 
-function guessRoleFromName(name: string): ContentRole {
-  const lower = name.toLowerCase();
-  if (lower.includes('надзаг') || lower.includes('рубрик') || lower.includes('kicker')) return 'kicker';
-  if (lower.includes('подзаг') || lower.includes('sub')) return 'subheading';
-  if (lower.includes('лид') || lower.includes('lead')) return 'lead';
-  if (lower.includes('загол') || lower.includes('head') || lower.includes('title')) return 'heading';
-  if (lower.includes('цитат') || lower.includes('quote')) return 'quote';
-  if (lower.includes('факто') || lower.includes('fact')) return 'fact';
-  if (lower.includes('сноск') || lower.includes('foot')) return 'footnote';
-  if (lower.includes('колонтит') || lower.includes('running')) return 'runningHeader';
-  if (lower.includes('номер') || lower.includes('folio') || lower.includes('page')) return 'folio';
-  if (lower.includes('кредит') || lower.includes('credit')) return 'credit';
-  return 'body';
-}
-
 export function summarizeStripDraft(draft: StripDraft): {
+  sections: number;
   hasHeading: boolean;
   hasBody: boolean;
   photos: number;
-  captions: number;
-  extras: number;
   totalChars: number;
   ready: boolean;
 } {
-  const enabledPhotos = draft.photos.filter((p) => p.enabled);
-  const captions = enabledPhotos.filter((p) => p.captionEnabled && p.caption.trim()).length;
-  const extras =
-    Number(draft.kicker.enabled && Boolean(draft.kicker.text.trim())) +
-    Number(draft.subheading.enabled && Boolean(draft.subheading.text.trim())) +
-    Number(draft.lead.enabled && Boolean(draft.lead.text.trim())) +
-    draft.facts.filter((f) => f.enabled && f.text.trim()).length +
-    draft.quotes.filter((q) => q.enabled && q.text.trim()).length +
-    draft.footnotes.filter((f) => f.enabled && f.text.trim()).length +
-    Number(draft.runningHeader.enabled && Boolean(draft.runningHeader.text.trim())) +
-    Number(draft.folio.enabled && Boolean(draft.folio.text.trim()));
-
-  const allTexts = [
-    draft.kicker,
-    draft.heading,
-    draft.subheading,
-    draft.lead,
-    draft.body,
-    ...draft.facts,
-    ...draft.quotes,
-    ...draft.footnotes,
-    draft.runningHeader,
-    draft.folio,
-  ];
+  const sections = draft.sections.filter((s) => s.enabled);
+  let photos = draft.loosePhotos.filter((p) => p.enabled).length;
   let totalChars = 0;
-  for (const t of allTexts) {
-    if (t.enabled) totalChars += countChars(t.text);
-  }
-  for (const p of enabledPhotos) {
-    if (p.captionEnabled) totalChars += countChars(p.caption);
-    if (p.creditEnabled) totalChars += countChars(p.credit);
+  let hasHeading = false;
+  let hasBody = false;
+
+  if (draft.runningHeaderEnabled) totalChars += countChars(draft.runningHeader);
+  if (draft.folioEnabled) totalChars += countChars(draft.folio);
+  for (const note of draft.footnotes) {
+    if (note.enabled) totalChars += countChars(note.text);
   }
 
-  const hasHeading = draft.heading.enabled && Boolean(draft.heading.text.trim());
-  const hasBody = draft.body.enabled && Boolean(draft.body.text.trim());
+  for (const section of sections) {
+    if (section.headingEnabled && section.heading.trim()) hasHeading = true;
+    if (section.bodyEnabled && section.body.trim()) hasBody = true;
+    photos += section.photos.filter((p) => p.enabled).length;
+    if (section.kickerEnabled) totalChars += countChars(section.kicker);
+    if (section.headingEnabled) totalChars += countChars(section.heading);
+    if (section.subheadingEnabled) totalChars += countChars(section.subheading);
+    if (section.leadEnabled) totalChars += countChars(section.lead);
+    if (section.bodyEnabled) totalChars += countChars(section.body);
+    for (const f of section.facts) if (f.enabled) totalChars += countChars(f.text);
+    for (const q of section.quotes) if (q.enabled) totalChars += countChars(q.text);
+    for (const p of section.photos) {
+      if (!p.enabled) continue;
+      if (p.captionEnabled) totalChars += countChars(p.caption);
+      if (p.creditEnabled) totalChars += countChars(p.credit);
+    }
+  }
+
   return {
+    sections: sections.length,
     hasHeading,
     hasBody,
-    photos: enabledPhotos.length,
-    captions,
-    extras,
+    photos,
     totalChars,
-    ready: hasHeading && hasBody && enabledPhotos.length > 0,
+    ready: hasHeading && hasBody && photos > 0,
   };
 }
 
@@ -290,54 +378,32 @@ export type SelectionTextTarget =
   | 'lead'
   | 'body'
   | 'runningHeader'
-  | 'folio'
-  | 'auto';
+  | 'folio';
 
-export function assignSelectionTextsToDraft(
+export function assignSelectionToSection(
   draft: StripDraft,
-  texts: string[],
+  sectionId: string,
   target: SelectionTextTarget,
+  texts: string[],
 ): StripDraft {
   const cleaned = texts.map((t) => t.trim()).filter(Boolean);
   if (!cleaned.length) return draft;
-
-  if (target !== 'auto') {
-    const field = draft[target];
-    return {
-      ...draft,
-      [target]: { ...field, text: cleaned.join('\n\n'), enabled: true },
-    };
+  if (target === 'runningHeader') {
+    return { ...draft, runningHeader: cleaned[0], runningHeaderEnabled: true };
   }
-
-  const next = { ...draft };
-  let rest = [...cleaned];
-  if (!next.heading.text && rest[0] && rest[0].length < 160) {
-    next.heading = { ...next.heading, text: rest[0], enabled: true };
-    rest = rest.slice(1);
+  if (target === 'folio') {
+    return { ...draft, folio: cleaned[0], folioEnabled: true };
   }
-  if (!next.subheading.text && rest[0] && rest[0].length < 220) {
-    next.subheading = { ...next.subheading, text: rest[0], enabled: true };
-    rest = rest.slice(1);
-  }
-  if (rest.length) {
-    next.body = {
-      ...next.body,
-      text: next.body.text ? `${next.body.text}\n\n${rest.join('\n\n')}` : rest.join('\n\n'),
-      enabled: true,
-    };
-  }
-  return next;
-}
-
-export function nextOrderFor(role: 'fact' | 'quote' | 'footnote', draft: StripDraft): number {
-  if (role === 'fact') {
-    const max = draft.facts.reduce((m, f) => Math.max(m, f.order), 59);
-    return max + 1;
-  }
-  if (role === 'quote') {
-    const max = draft.quotes.reduce((m, f) => Math.max(m, f.order), 69);
-    return max + 1;
-  }
-  const max = draft.footnotes.reduce((m, f) => Math.max(m, f.order), 179);
-  return max + 1;
+  return {
+    ...draft,
+    sections: draft.sections.map((section) => {
+      if (section.id !== sectionId) return section;
+      const value = cleaned.join('\n\n');
+      if (target === 'kicker') return { ...section, kicker: value, kickerEnabled: true };
+      if (target === 'heading') return { ...section, heading: value, headingEnabled: true };
+      if (target === 'subheading') return { ...section, subheading: value, subheadingEnabled: true };
+      if (target === 'lead') return { ...section, lead: value, leadEnabled: true };
+      return { ...section, body: value, bodyEnabled: true };
+    }),
+  };
 }

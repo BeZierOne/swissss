@@ -2,31 +2,73 @@ import type { DesignSystem, GridSpec, TypeStyle } from './schema';
 import { createSwissEditorialDesign } from '../presets/swiss-editorial';
 import { A4_HEIGHT_PT, A4_WIDTH_PT, mmToPt } from './units';
 import {
-  createDefaultTypeStyles,
+  BODY_FONT_ROLES,
+  HEADING_FONT_ROLES,
   TEXT_STYLE_ROLES,
+  createDefaultTypeStyles,
   type TextStyleRole,
 } from './roles';
 
 export type PageFormatId = 'a4-portrait' | 'a5-portrait' | 'square';
 export type DensityId = 'airy' | 'normal' | 'dense';
 
+export interface FontChoice {
+  family: string;
+  style: string;
+}
+
+export interface StripColors {
+  paper: string;
+  text: string;
+  heading: string;
+  accent: string;
+}
+
+/** Кегль / интерлиньяж / трекинг / выключка по роли (без семейства). */
+export type RoleMetrics = Pick<TypeStyle, 'size' | 'lineHeight' | 'tracking' | 'align'>;
+
 export interface StripDesignSettings {
   format: PageFormatId;
-  /** Поля страницы в мм (одинаковые со всех сторон для UI). */
   marginMm: number;
-  /** Предпочтительное число колонок (фильтр кандидатов сетки). */
   columns: number;
   density: DensityId;
-  /** Стиль каждой текстовой роли. */
-  styles: Record<TextStyleRole, TypeStyle>;
+  colors: StripColors;
+  /** Шрифт заголовков: kicker, heading, subheading, quote, fact. */
+  headingFont: FontChoice;
+  /** Шрифт текста: body, lead, caption, credit, footnote, колонтитул, folio. */
+  bodyFont: FontChoice;
+  metrics: Record<TextStyleRole, RoleMetrics>;
 }
+
+const defaultStyles = createDefaultTypeStyles();
+
+function metricsFrom(style: TypeStyle): RoleMetrics {
+  return {
+    size: style.size,
+    lineHeight: style.lineHeight,
+    tracking: style.tracking,
+    align: style.align,
+  };
+}
+
+export const DEFAULT_STRIP_COLORS: StripColors = {
+  paper: '#F7F5F2',
+  text: '#161616',
+  heading: '#161616',
+  accent: '#2B2B2B',
+};
 
 export const DEFAULT_STRIP_DESIGN_SETTINGS: StripDesignSettings = {
   format: 'a4-portrait',
   marginMm: 19,
   columns: 4,
   density: 'normal',
-  styles: createDefaultTypeStyles(),
+  colors: { ...DEFAULT_STRIP_COLORS },
+  headingFont: { family: 'PT Sans', style: 'Bold' },
+  bodyFont: { family: 'PT Sans', style: 'Regular' },
+  metrics: Object.fromEntries(
+    TEXT_STYLE_ROLES.map((role) => [role, metricsFrom(defaultStyles[role])]),
+  ) as Record<TextStyleRole, RoleMetrics>,
 };
 
 const FORMAT_SIZES: Record<PageFormatId, { width: number; height: number }> = {
@@ -58,10 +100,29 @@ export function applyStripDesignSettings(
 
   const typeStyles: Record<string, TypeStyle> = { ...base.typeStyles };
   for (const role of TEXT_STYLE_ROLES) {
-    typeStyles[role] = { ...settings.styles[role] };
+    const font = HEADING_FONT_ROLES.includes(role) ? settings.headingFont : settings.bodyFont;
+    // У heading по умолчанию Bold, у quote — Italic из метрик/пресета style не хранится в metrics —
+    // начертание берём из группы, кроме quote/fact где сохраняем характер пресета через style группы.
+    let styleName = font.style;
+    if (role === 'quote' && !/italic/i.test(styleName)) {
+      styleName = styleName.includes('Bold') ? 'Bold Italic' : 'Italic';
+    }
+    if (role === 'heading' || role === 'fact') {
+      styleName = font.style;
+    }
+    if (role === 'kicker' || role === 'subheading') {
+      styleName = font.style;
+    }
+    typeStyles[role] = {
+      family: font.family,
+      style: styleName,
+      ...settings.metrics[role],
+    };
   }
+  // Для группы заголовков: fact/heading используют выбранное начертание группы;
+  // quote пытается Italic-вариант того же семейства (fallback на style группы в loadFont).
 
-  const bodySize = settings.styles.body.size;
+  const bodySize = settings.metrics.body.size;
 
   return {
     ...base,
@@ -83,6 +144,12 @@ export function applyStripDesignSettings(
     },
     gridCandidates,
     typeStyles,
+    colors: {
+      paper: settings.colors.paper,
+      text: settings.colors.text,
+      heading: settings.colors.heading,
+      accent: settings.colors.accent,
+    },
     rules: {
       ...base.rules,
       minBodySize: Math.min(bodySize, base.rules.minBodySize),
@@ -91,21 +158,20 @@ export function applyStripDesignSettings(
   };
 }
 
-export function patchRoleStyle(
+export function patchRoleMetrics(
   settings: StripDesignSettings,
   role: TextStyleRole,
-  patch: Partial<TypeStyle>,
+  patch: Partial<RoleMetrics>,
 ): StripDesignSettings {
   return {
     ...settings,
-    styles: {
-      ...settings.styles,
-      [role]: { ...settings.styles[role], ...patch },
+    metrics: {
+      ...settings.metrics,
+      [role]: { ...settings.metrics[role], ...patch },
     },
   };
 }
 
-/** Оставляет сетки с нужным числом колонок; если пусто — ближайшие. */
 export function filterGridsByColumns(grids: GridSpec[], columns: number): GridSpec[] {
   const exact = grids.filter((g) => g.columns === columns);
   if (exact.length) return exact;
@@ -134,3 +200,5 @@ export const ALIGN_LABELS: Record<TypeStyle['align'], string> = {
   center: 'По центру',
   justify: 'По ширине',
 };
+
+export { BODY_FONT_ROLES, HEADING_FONT_ROLES };

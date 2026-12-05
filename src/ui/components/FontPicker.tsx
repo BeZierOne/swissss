@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { TypeStyle } from '@core/schema';
+import type { FontChoice } from '@core/design-settings';
 import type { FontFamilyInfo } from '@shared/messages';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { createRequestId, requestFromPlugin } from '../plugin-bridge';
 
 interface FontPickerProps {
-  value: TypeStyle;
-  onChange: (patch: Partial<TypeStyle>) => void;
+  label: string;
+  value: FontChoice;
+  onChange: (value: FontChoice) => void;
   pluginOnline: boolean;
   disabled?: boolean;
 }
 
-export function FontPicker({ value, onChange, pluginOnline, disabled }: FontPickerProps) {
+export function FontPicker({ label, value, onChange, pluginOnline, disabled }: FontPickerProps) {
   const [families, setFamilies] = useState<FontFamilyInfo[]>([]);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
@@ -51,8 +52,8 @@ export function FontPicker({ value, onChange, pluginOnline, disabled }: FontPick
     ['Regular', 'Bold', 'Italic', 'Bold Italic'];
 
   return (
-    <div className="space-y-1.5">
-      <Label className="text-2xs">Гарнитура (локальные шрифты Figma)</Label>
+    <div className="space-y-1.5 rounded-md border border-border p-2">
+      <Label className="text-xs">{label}</Label>
       {pluginOnline && families.length > 0 ? (
         <>
           <Input
@@ -85,7 +86,7 @@ export function FontPicker({ value, onChange, pluginOnline, disabled }: FontPick
             className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
             value={value.style}
             disabled={disabled}
-            onChange={(e) => onChange({ style: e.target.value })}
+            onChange={(e) => onChange({ family: value.family, style: e.target.value })}
           >
             {!currentStyles.includes(value.style) && (
               <option value={value.style}>{value.style}</option>
@@ -101,13 +102,13 @@ export function FontPicker({ value, onChange, pluginOnline, disabled }: FontPick
         <div className="grid grid-cols-2 gap-2">
           <Input
             value={value.family}
-            onChange={(e) => onChange({ family: e.target.value })}
+            onChange={(e) => onChange({ ...value, family: e.target.value })}
             placeholder="PT Sans"
             disabled={disabled}
           />
           <Input
             value={value.style}
-            onChange={(e) => onChange({ style: e.target.value })}
+            onChange={(e) => onChange({ ...value, style: e.target.value })}
             placeholder="Regular"
             disabled={disabled}
           />
@@ -115,8 +116,8 @@ export function FontPicker({ value, onChange, pluginOnline, disabled }: FontPick
       )}
       <p className="text-2xs text-muted-foreground">
         {pluginOnline
-          ? status || 'Загрузка через loadFontAsync; при ошибке — fallback Inter/Roboto'
-          : 'Offline: введите имя вручную. Список шрифтов — в Figma Desktop.'}
+          ? status || 'Загрузка через loadFontAsync; при ошибке — fallback'
+          : 'Offline: введите имя вручную. Список — в Figma Desktop.'}
       </p>
     </div>
   );

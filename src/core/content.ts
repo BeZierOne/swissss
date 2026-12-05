@@ -49,6 +49,8 @@ export function materialsToChapter(
         priority: role === 'heading' ? 100 : 50,
         chapterId,
         order: order++,
+        sectionId: item.sectionId,
+        sectionTitle: item.sectionTitle,
       });
       continue;
     }
@@ -61,6 +63,8 @@ export function materialsToChapter(
       priority: 80,
       chapterId,
       order: order++,
+      sectionId: item.sectionId,
+      sectionTitle: item.sectionTitle,
     });
 
     if (item.caption?.trim()) {
@@ -72,6 +76,8 @@ export function materialsToChapter(
         priority: 40,
         chapterId,
         order: order++,
+        sectionId: item.sectionId,
+        sectionTitle: item.sectionTitle,
       });
     }
   }

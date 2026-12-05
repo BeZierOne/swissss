@@ -112,6 +112,7 @@ export const DesignSystemSchema = z.object({
   colors: z.object({
     paper: z.string(),
     text: z.string(),
+    heading: z.string().default('#161616'),
     accent: z.string(),
   }),
   rules: CompositionRulesSchema,
@@ -142,6 +143,9 @@ export const ContentBlockSchema = z.object({
   priority: z.number(),
   chapterId: z.string(),
   order: z.number().int(),
+  /** Смысловой блок полосы (заголовок+текст+врезки). */
+  sectionId: z.string().optional(),
+  sectionTitle: z.string().optional(),
 });
 export type ContentBlock = z.infer<typeof ContentBlockSchema>;
 
@@ -161,6 +165,7 @@ export const LayoutBlockSchema = z.object({
   /** Полуоткрытый диапазон UTF-16 [start, end). */
   textRange: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
   imageCrop: RectSchema.optional(),
+  sectionId: z.string().optional(),
 });
 export type LayoutBlock = z.infer<typeof LayoutBlockSchema>;
 
@@ -250,6 +255,8 @@ export type ImportedMaterial =
       name: string;
       text: string;
       roleHint?: ContentRole;
+      sectionId?: string;
+      sectionTitle?: string;
     }
   | {
       kind: 'image';
@@ -260,6 +267,8 @@ export type ImportedMaterial =
       sourceRef: string;
       dataUrl?: string;
       caption?: string;
+      sectionId?: string;
+      sectionTitle?: string;
     };
 
 export function createId(prefix: string): string {

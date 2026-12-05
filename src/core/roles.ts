@@ -18,6 +18,26 @@ export const TEXT_STYLE_ROLES = [
 
 export type TextStyleRole = (typeof TEXT_STYLE_ROLES)[number];
 
+/** Роли с «шрифтом заголовков». */
+export const HEADING_FONT_ROLES: TextStyleRole[] = [
+  'kicker',
+  'heading',
+  'subheading',
+  'quote',
+  'fact',
+];
+
+/** Роли с «шрифтом текста». */
+export const BODY_FONT_ROLES: TextStyleRole[] = [
+  'body',
+  'lead',
+  'caption',
+  'credit',
+  'footnote',
+  'runningHeader',
+  'folio',
+];
+
 export const ROLE_LABELS_RU: Record<ContentRole, string> = {
   kicker: 'Надзаголовок / рубрика',
   heading: 'Заголовок',

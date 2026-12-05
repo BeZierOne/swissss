@@ -1,12 +1,11 @@
 import { cn } from '@/lib/utils';
 
-export type WizardStep = 1 | 2 | 3 | 4;
+export type WizardStep = 1 | 2 | 3;
 
 const STEPS: Array<{ id: WizardStep; label: string; short: string }> = [
   { id: 1, label: 'Формат и сетка', short: '1' },
   { id: 2, label: 'Материалы', short: '2' },
   { id: 3, label: 'Варианты', short: '3' },
-  { id: 4, label: 'Выбор и экспорт', short: '4' },
 ];
 
 interface StepNavProps {
