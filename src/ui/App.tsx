@@ -23,6 +23,8 @@ import {
   DEFAULT_STRIP_DESIGN_SETTINGS,
   DENSITY_LABELS,
   FORMAT_LABELS,
+  GRID_PRESET_AUTO,
+  getBlueprint,
   patchRoleMetrics,
   USE_CASE_LABELS,
   withFormat,
@@ -45,7 +47,11 @@ import {
   type StripDraft,
   type StripPhoto,
 } from '@core/strip-draft';
-import { buildProjectFromMaterials, composeBookProjectVariants } from '@core/project';
+import {
+  buildProjectFromMaterials,
+  composeBookProjectVariants,
+  gridLabelRu,
+} from '@core/project';
 import { pagesOfSpread } from '@core/spreads';
 import { createHeuristicMeasurer, type TextMeasurer } from '@core/typography';
 import { createDemoMaterials } from '../presets/demo-fixture';
@@ -363,6 +369,8 @@ export function App() {
         variantCount: 3,
         measurer,
         preferPoster: settings.allowPosterSpreads && settings.facingPages,
+        forcedGridId: settings.gridPresetId === GRID_PRESET_AUTO ? 'auto' : settings.gridPresetId,
+        format: settings.format,
       });
       const nextVersions =
         mode === 'append'
@@ -488,8 +496,9 @@ export function App() {
           <ScrollArea className="h-full">
             <div className="space-y-4 px-3 py-3">
               <Hint>
-                Формат и модульная сетка по Бокману. Интерлиньяж основного текста задаёт базовую
-                линию сетки. Дефолт уже даёт аккуратную вёрстку — дальше только при желании.
+                Выберите формат и кегль. Сетку и композицию программа подберёт сама по составу
+                материалов (текст, фото, врезки). При желании сетку можно зафиксировать в
+                «Дополнительно».
               </Hint>
 
               <Field label="Формат страницы">
@@ -511,33 +520,12 @@ export function App() {
                 </div>
               </Field>
 
-              <div>
-                <p className="mb-1.5 text-xs font-medium">Модульная сетка</p>
-                <p className="mb-2 text-2xs text-muted-foreground">
-                  Базовая линия {gridBaseline} pt · {formatBlueprints.length} пресетов
-                </p>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {formatBlueprints.map((bp) => (
-                    <GridThumbnail
-                      key={bp.id}
-                      blueprint={bp}
-                      pageWidth={formatPageSize.width}
-                      pageHeight={formatPageSize.height}
-                      baseline={gridBaseline}
-                      selected={settings.gridPresetId === bp.id}
-                      onSelect={() => patchSettings({ gridPresetId: bp.id })}
-                    />
-                  ))}
-                </div>
-                <p className="mt-1.5 text-[10px] text-muted-foreground">
-                  Подходит:{' '}
-                  {(
-                    formatBlueprints.find((b) => b.id === settings.gridPresetId)?.uses ?? []
-                  )
-                    .map((u) => USE_CASE_LABELS[u] ?? u)
-                    .join(', ') || '—'}
-                </p>
-              </div>
+              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
+                Сетка: <span className="font-medium text-foreground">Авто</span>
+                {settings.gridPresetId !== GRID_PRESET_AUTO
+                  ? ` → зафиксирована «${getBlueprint(settings.gridPresetId)?.nameRu ?? settings.gridPresetId}»`
+                  : ` · базовая линия ${gridBaseline} pt · ${formatBlueprints.length} пресетов в библиотеке`}
+              </p>
 
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Кегль текста, pt">
@@ -683,8 +671,53 @@ export function App() {
               />
 
               <details className="rounded-md border border-border px-2 py-2">
-                <summary className="cursor-pointer text-xs font-medium">Дополнительно — кегли ролей</summary>
-                <div className="mt-2 space-y-2">
+                <summary className="cursor-pointer text-xs font-medium">
+                  Дополнительно — сетка и кегли ролей
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium">Модульная сетка</p>
+                    <p className="mb-2 text-2xs text-muted-foreground">
+                      По умолчанию «Авто»: движок перебирает пресеты Бокмана под контент. Можно
+                      зафиксировать одну сетку.
+                    </p>
+                    <div className="mb-2">
+                      <button
+                        type="button"
+                        className={`rounded-md border px-2.5 py-1.5 text-2xs ${
+                          settings.gridPresetId === GRID_PRESET_AUTO
+                            ? 'border-foreground bg-muted font-medium'
+                            : 'border-border'
+                        }`}
+                        onClick={() => patchSettings({ gridPresetId: GRID_PRESET_AUTO })}
+                      >
+                        Авто (по контенту)
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {formatBlueprints.map((bp) => (
+                        <GridThumbnail
+                          key={bp.id}
+                          blueprint={bp}
+                          pageWidth={formatPageSize.width}
+                          pageHeight={formatPageSize.height}
+                          baseline={gridBaseline}
+                          selected={settings.gridPresetId === bp.id}
+                          onSelect={() => patchSettings({ gridPresetId: bp.id })}
+                        />
+                      ))}
+                    </div>
+                    {settings.gridPresetId !== GRID_PRESET_AUTO && (
+                      <p className="mt-1.5 text-[10px] text-muted-foreground">
+                        Подходит:{' '}
+                        {(getBlueprint(settings.gridPresetId)?.uses ?? [])
+                          .map((u) => USE_CASE_LABELS[u] ?? u)
+                          .join(', ') || '—'}
+                      </p>
+                    )}
+                  </div>
+                  <Separator />
+                  <p className="text-xs font-medium">Кегли ролей</p>
                   {TEXT_STYLE_ROLES.map((role) => (
                     <RoleMetricsEditor
                       key={role}
@@ -949,13 +982,18 @@ export function App() {
                             className="aspect-[3/4] w-full bg-white"
                           />
                         ) : null}
-                        <div className="flex items-center justify-between border-t border-border px-2 py-1">
-                          <span className="truncate text-2xs font-medium">
-                            {version.label ?? version.id} · {version.pages.length} п.
-                          </span>
-                          <span className="text-2xs tabular-nums text-muted-foreground">
-                            {version.score.total.toFixed(2)}
-                          </span>
+                        <div className="space-y-0.5 border-t border-border px-2 py-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-2xs font-medium">
+                              {version.label ?? version.id} · {version.pages.length} п.
+                            </span>
+                            <span className="text-2xs tabular-nums text-muted-foreground">
+                              {version.score.total.toFixed(2)}
+                            </span>
+                          </div>
+                          <p className="truncate text-[10px] text-muted-foreground">
+                            Сетка: {gridLabelRu(version.pages[0]?.gridId ?? '')}
+                          </p>
                         </div>
                       </button>
                     );

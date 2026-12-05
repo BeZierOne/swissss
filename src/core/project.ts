@@ -6,6 +6,8 @@ import { generateEditorialVariants, type GeneratePageResult } from './candidates
 import { composeBookVariants, type ComposeBookResult } from './book-compose';
 import type { TextMeasurer } from './typography';
 import { createHeuristicMeasurer } from './typography';
+import { buildAutoGridCandidates, type PageFormatKind } from './grid-auto';
+import { getBlueprint } from '../presets/modular-grids';
 
 export function buildProjectFromMaterials(
   title: string,
@@ -83,6 +85,60 @@ function ensureChromeBlocks(chapter: ReturnType<typeof materialsToChapter>): voi
   }
 }
 
+/**
+ * Переранжирует gridCandidates по составу контента (Авто).
+ * Если forcedGridId задан — этот пресет первым, остальные по скору.
+ */
+export function applyContentAwareGrids(
+  project: BookProject,
+  options?: {
+    format?: PageFormatKind;
+    forcedGridId?: string | 'auto';
+    limit?: number;
+  },
+): BookProject {
+  const format =
+    options?.format ??
+    inferFormatFromPage(project.design.page.width, project.design.page.height);
+  const bodySize = project.design.typeStyles.body?.size ?? 10;
+  const baseline = project.design.baseline.step;
+  const auto = buildAutoGridCandidates({
+    chapters: project.chapters,
+    assets: project.assets,
+    format,
+    pageWidth: project.design.page.width,
+    pageHeight: project.design.page.height,
+    bodySize,
+    baseline,
+    forcedBlueprintId: options?.forcedGridId ?? 'auto',
+    limit: options?.limit ?? 8,
+  });
+  if (!auto.specs.length) return project;
+  const primary = auto.primary;
+  return {
+    ...project,
+    design: {
+      ...project.design,
+      margins: primary?.margins ?? project.design.margins,
+      baseline: primary?.baseline ?? project.design.baseline,
+      gridCandidates: auto.specs,
+    },
+  };
+}
+
+function inferFormatFromPage(width: number, height: number): PageFormatKind {
+  const ratio = width / height;
+  if (Math.abs(ratio - 1) < 0.05) return 'square';
+  if (height < 650) return 'a5-portrait';
+  return 'a4-portrait';
+}
+
+/** Русское имя сетки по gridId полосы. */
+export function gridLabelRu(gridId: string): string {
+  const bp = getBlueprint(gridId);
+  return bp?.nameRu ?? gridId;
+}
+
 /** Однополосные варианты (этап 2, совместимость). */
 export async function composeFirstPageVariants(
   project: BookProject,
@@ -90,20 +146,26 @@ export async function composeFirstPageVariants(
     seed?: number;
     variantCount?: number;
     measurer?: TextMeasurer;
+    forcedGridId?: string | 'auto';
+    format?: PageFormatKind;
   },
 ): Promise<GeneratePageResult & { project: BookProject }> {
   const chapter = project.chapters[0];
   if (!chapter) {
     return { versions: [], warnings: ['Нет главы'], project };
   }
-  const result = await generateEditorialVariants(project.design, chapter, project.assets, {
+  const prepared = applyContentAwareGrids(project, {
+    forcedGridId: options?.forcedGridId ?? 'auto',
+    format: options?.format,
+  });
+  const result = await generateEditorialVariants(prepared.design, chapter, prepared.assets, {
     seed: options?.seed ?? 42,
     variantCount: options?.variantCount ?? 4,
     measurer: options?.measurer ?? createHeuristicMeasurer(),
   });
 
   const next: BookProject = {
-    ...project,
+    ...prepared,
     versions: result.versions,
     activeVersionId: result.versions[0]?.id,
   };
@@ -119,6 +181,8 @@ export async function composeBookProjectVariants(
     measurer?: TextMeasurer;
     preferPoster?: boolean;
     maxPages?: number;
+    forcedGridId?: string | 'auto';
+    format?: PageFormatKind;
   },
 ): Promise<ComposeBookResult & { project: BookProject }> {
   if (!project.chapters.length) {
@@ -128,11 +192,16 @@ export async function composeBookProjectVariants(
   // Гарантируем chrome-блоки во всех главах
   for (const chapter of project.chapters) ensureChromeBlocks(chapter);
 
-  const result = await composeBookVariants(project.design, project.chapters, project.assets, {
+  const prepared = applyContentAwareGrids(project, {
+    forcedGridId: options?.forcedGridId ?? 'auto',
+    format: options?.format,
+  });
+
+  const result = await composeBookVariants(prepared.design, prepared.chapters, prepared.assets, {
     seed: options?.seed ?? 42,
     variantCount: options?.variantCount ?? 3,
     measurer: options?.measurer ?? createHeuristicMeasurer(),
-    preferPoster: options?.preferPoster ?? project.design.rules.maxPosterSpreadsInARow > 0,
+    preferPoster: options?.preferPoster ?? prepared.design.rules.maxPosterSpreadsInARow > 0,
     maxPages: options?.maxPages ?? 80,
   });
 
@@ -153,7 +222,7 @@ export async function composeBookProjectVariants(
       }
     }
   }
-  const chapter = project.chapters[0];
+  const chapter = prepared.chapters[0];
   if (chapter) {
     for (const id of folioIds) {
       if (chapter.blocks.some((b) => b.id === id)) continue;
@@ -172,7 +241,7 @@ export async function composeBookProjectVariants(
   }
 
   const next: BookProject = {
-    ...project,
+    ...prepared,
     versions: result.versions,
     activeVersionId: result.versions[0]?.id,
   };

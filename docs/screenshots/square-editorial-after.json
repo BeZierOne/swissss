@@ -1,0 +1,21 @@
+{
+  "label": "Квадрат",
+  "format": "square",
+  "gridId": "sq-8x8",
+  "gridLabel": "Квадрат · 8×8",
+  "score": 0.867189217462842,
+  "blockStyles": [
+    "folio",
+    "heading",
+    "image",
+    "caption",
+    "image",
+    "caption",
+    "image",
+    "caption",
+    "body"
+  ],
+  "warnings": [
+    "Шаблон: Три фото"
+  ]
+}
