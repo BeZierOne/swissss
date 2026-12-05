@@ -175,7 +175,8 @@ describe('book-compose / этап 3', () => {
     for (const page of version.pages) {
       if (page.pageType === 'poster') continue;
       if (page.blocks.length === 0) continue;
-      const box = contentBoxForPage(design, page.side);
+      // Поля могли смениться при автовыборе сетки — берём design из результата
+      const box = contentBoxForPage(result.project.design, page.side);
       const report = validatePageLayout(page, box);
       expect(report.ok).toBe(true);
     }

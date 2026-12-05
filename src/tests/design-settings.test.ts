@@ -52,7 +52,11 @@ describe('design-settings', () => {
   });
 
   it('строит модульную сетку из пресета; baseline от интерлиньяжа; сходимость', () => {
-    const settings = { ...DEFAULT_STRIP_DESIGN_SETTINGS, density: 'normal' as const };
+    const settings = {
+      ...DEFAULT_STRIP_DESIGN_SETTINGS,
+      density: 'normal' as const,
+      gridPresetId: 'a4-2x4-text',
+    };
     const design = applyStripDesignSettings(settings);
     expect(design.baseline.step).toBe(baselineFromSettings(settings));
     expect(design.margins.bottom).toBeGreaterThanOrEqual(design.margins.top - 0.5);
@@ -69,13 +73,17 @@ describe('design-settings', () => {
     expect(geometryConverges(geo)).toBe(true);
   });
 
-  it('патчит метрики роли и меняет формат с пресетом сетки', () => {
+  it('по умолчанию Авто и при смене формата остаётся Авто', () => {
+    expect(DEFAULT_STRIP_DESIGN_SETTINGS.gridPresetId).toBe('auto');
+    const design = applyStripDesignSettings(DEFAULT_STRIP_DESIGN_SETTINGS);
+    expect(design.gridCandidates.length).toBeGreaterThanOrEqual(4);
+
     const patched = patchRoleMetrics(DEFAULT_STRIP_DESIGN_SETTINGS, 'fact', { size: 20 });
     expect(patched.metrics.fact.size).toBe(20);
 
     const sq = withFormat(DEFAULT_STRIP_DESIGN_SETTINGS, 'square');
     expect(sq.format).toBe('square');
-    expect(getBlueprint(sq.gridPresetId)?.formats.includes('square')).toBe(true);
+    expect(sq.gridPresetId).toBe('auto');
   });
 
   it('воздушная плотность увеличивает baseline относительно плотной', () => {

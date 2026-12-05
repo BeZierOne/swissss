@@ -14,6 +14,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "fixtures": "node scripts/generate-fixtures.mjs",
+    "render:composition": "node scripts/render-composition-previews.mjs",
     "gigachat-proxy": "node tools/gigachat-proxy/server.mjs"
   },
   "engines": {
