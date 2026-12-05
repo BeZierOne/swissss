@@ -308,10 +308,11 @@ export function LlmPanel(props: Props) {
                   <Input
                     value={props.llmSettings.proxyBaseUrl}
                     onChange={(e) => patch({ proxyBaseUrl: e.target.value })}
+                    placeholder="http://localhost:8787"
                   />
                   <p className="text-2xs text-muted-foreground">
                     {props.pluginOnline
-                      ? 'Запустите: node tools/gigachat-proxy/server.mjs'
+                      ? 'Запустите: npm run gigachat-proxy → http://localhost:8787'
                       : 'Сначала откройте плагин из Figma Desktop'}
                   </p>
                 </Field>
