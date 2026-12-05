@@ -58,6 +58,8 @@ npm run build
 npm test
 ```
 
+Скрипт `build` очищает `dist` через `node scripts/clean.mjs` (`fs.rmSync`) — без `rm -rf`, чтобы работать на Windows.
+
 ## Этап 3+
 
 Не начат: пагинация, референс PDF/Figma, locks, словарь команд, стабилизация.
